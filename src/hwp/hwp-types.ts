@@ -430,7 +430,7 @@ export interface TableControlInfo {
   // From HWPTAG_TABLE attrs (offset 0)
   repeatHeader: boolean;
   noAdjust: boolean;
-  pageBreakType: number; // 0=CELL, 1=PAGE, 2=COLUMN
+  pageBreakType: number; // 쪽 경계에서 나눔: 0 나누지 않음, 1 셀 단위로 나눔, 2 나눔
   captionParas?: ParaInfo[];
   captionGap?: number;
   captionDir?: number;

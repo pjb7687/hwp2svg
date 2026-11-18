@@ -931,7 +931,8 @@ const CELL_VERT_ALIGN_MAP: Record<number, string> = { 0: 'TOP', 1: 'CENTER', 2: 
 // horzAlign binary value → HWPML string (0=LEFT, 1=CENTER, 2=RIGHT)
 const HORZ_ALIGN_MAP: Record<number, string> = { 0: 'LEFT', 1: 'CENTER', 2: 'RIGHT' };
 // pageBreak binary value → HWPML string (0=NONE, 2=CELL)
-const PAGE_BREAK_MAP: Record<number, string> = { 0: 'NONE', 1: 'PAGE', 2: 'CELL', 3: 'COLUMN' };
+// HWP 5.0 표 속성 bit 0-1 (쪽 경계에서 나눔): 0 나누지 않음, 1 셀 단위로 나눔, 2 나눔 → HWPX NONE / TABLE / CELL.
+const PAGE_BREAK_MAP: Record<number, string> = { 0: 'NONE', 1: 'TABLE', 2: 'CELL' };
 
 /** Emit an <hp:rect> element for a rectangle shape (with optional solid or
  *  gradient fill). The renderer maps this to an SVG <rect> and, for gradient

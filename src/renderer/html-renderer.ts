@@ -407,7 +407,14 @@ function renderTable(tblEl: Element, caches: Caches): string {
   if (declaredWidth > 0) tableDecl.push(`width:${declaredWidth.toFixed(2)}mm`);
   tableDecl.push('table-layout:fixed');
 
-  const parts: string[] = [`<table style="${tableDecl.join(';')}">`];
+  // 쪽 경계에서 나눔 (hp:tbl pageBreak): CELL = 나눔 (rows split, cell text too), TABLE = 셀 단위로 나눔
+  // (rows stay whole), NONE = 나누지 않음 (the table stays on one page). Print and paged previews honour it
+  // through break-inside; data-page-break keeps the setting visible to later tools.
+  const pageBreak = attr(tblEl, 'pageBreak', 'CELL').toUpperCase();
+  if (pageBreak === 'NONE') tableDecl.push('break-inside:avoid;page-break-inside:avoid');
+  const rowStyle = pageBreak === 'TABLE' ? ' style="break-inside:avoid;page-break-inside:avoid"' : '';
+
+  const parts: string[] = [`<table data-page-break="${escapeHtml(pageBreak.toLowerCase())}" style="${tableDecl.join(';')}">`];
 
   // Emit <colgroup> so column widths line up even before any cell text pushes
   // things around. Uses the per-column widths derived above.
@@ -421,15 +428,28 @@ function renderTable(tblEl: Element, caches: Caches): string {
     parts.push('</colgroup>');
   }
 
-  for (const rowEl of rows) {
-    parts.push('<tr>');
+  // 제목 줄 자동 반복 (repeatHeader="1"): the leading rows made of header cells (hp:tc header="1") go in
+  // <thead>, which print repeats on every page the table spans.
+  let headerRows = 0;
+  if (attr(tblEl, 'repeatHeader', '0') === '1') {
+    while (headerRows < rows.length - 1) {
+      const cells = findDirectCells(rows[headerRows]);
+      if (!cells.length || !cells.every((c) => attr(c, 'header', '0') === '1')) break;
+      headerRows++;
+    }
+  }
+  rows.forEach((rowEl, i) => {
+    if (headerRows && i === 0) parts.push('<thead>');
+    if (i === headerRows) parts.push('<tbody>');
+    parts.push(`<tr${rowStyle}>`);
     for (const cellEl of findDirectCells(rowEl)) {
       const cellHtml = renderCell(cellEl, caches, tableBf);
       if (cellHtml) parts.push(cellHtml);
     }
     parts.push('</tr>');
-  }
-  parts.push('</table>');
+    if (headerRows && i === headerRows - 1) parts.push('</thead>');
+  });
+  parts.push('</tbody></table>');
   return parts.join('');
 }
 
