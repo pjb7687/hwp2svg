@@ -118,38 +118,25 @@ function renderContainerChildren(container: Element, caches: Caches): string[] {
 }
 
 /**
- * Walk a section's top-level content, inserting page-break markers to match
- * HWP's own pagination. Two signals drive page breaks:
+ * Walk a section's top-level content, inserting a page-break marker where the
+ * author forced one (`pageBreak="1"`, 쪽 나누기).
  *
- *   1) The paragraph carries `pageBreak="1"` (author-forced break).
- *   2) The paragraph's first lineseg `vertpos` is smaller than the previous
- *      paragraph's — HWP resets vertpos when a new page begins, so a drop
- *      means the layout engine started a fresh page here.
- *
- * This mirrors the SVG renderer's page-splitting logic (see svg-renderer.ts).
+ * Pages that HWP's layout merely happened to start (the paragraph's first
+ * lineseg `vertpos` drops) are not forced: HTML is reflowed by the browser,
+ * and a form is usually filled in or edited after conversion, so those saved
+ * positions no longer fall where a page ends. Forcing them left half-empty
+ * pages and pushed tables set to split (나눔) onto a new page. The SVG
+ * renderer still follows HWP's saved layout page by page.
  */
 function renderSection(secRoot: Element, caches: Caches): string[] {
   const parts: string[] = [];
-  let lastParaStartVP = -1;
 
   for (const child of Array.from(secRoot.children)) {
     const ln = localName(child);
     if (ln === 'p') {
-      let forceBreak = false;
       const pbAttr = attr(child, 'pageBreak', '0');
-      if (pbAttr === '1' || pbAttr.toUpperCase() === 'TRUE') forceBreak = true;
-
-      // Peek at the paragraph's first lineseg vertpos.
-      const linesegArray = children(child, 'linesegarray')[0];
-      const firstSeg = linesegArray ? children(linesegArray, 'lineseg')[0] : null;
-      let vertpos = -1;
-      if (firstSeg) vertpos = intAttr(firstSeg, 'vertpos', -1);
-
-      if (!forceBreak && vertpos >= 0 && lastParaStartVP >= 0 && vertpos < lastParaStartVP) {
-        forceBreak = true;
-      }
+      const forceBreak = pbAttr === '1' || pbAttr.toUpperCase() === 'TRUE';
       if (forceBreak && parts.length > 0) parts.push(pageBreakMarker());
-      if (vertpos >= 0) lastParaStartVP = vertpos;
 
       parts.push(...renderParagraph(child, caches));
     } else if (ln === 'tbl') {
