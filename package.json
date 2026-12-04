@@ -1,6 +1,6 @@
 {
   "name": "hwp-to-svg",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Convert Korean HWP/HWPX (한글) documents to SVG — one SVG string per page",
   "type": "module",
   "main": "dist/index.js",
@@ -17,6 +17,7 @@
   ],
   "scripts": {
     "build": "tsc && tsc -p tsconfig.cli.json",
+    "test": "tsc && tsc -p tsconfig.cli.json && node --test test/*.test.mjs",
     "dev": "tsc --watch"
   },
   "keywords": [

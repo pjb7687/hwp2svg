@@ -39,6 +39,10 @@ export interface BorderFillInfo {
   /** Gradient fill (HWP 표 28). Populated from <hc:gradation>. */
   gradientType?: string;
   gradientAngle?: number;
+  gradientCenterX?: number;
+  gradientCenterY?: number;
+  gradientStep?: number;
+  gradientStepCenter?: number;
   gradientColors?: string[];
   /** Image fill (HWP 표 28, bit 1). Populated from <hc:imgBrush><hc:image binaryItemIDRef="N"/></hc:imgBrush>. */
   imageFillMode?: string;

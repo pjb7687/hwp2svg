@@ -2,6 +2,7 @@
  * Paragraph and text rendering for the SVG renderer.
  */
 
+import { svgGradation } from './gradient.js';
 import type { Caches, ParaShapeInfo, PageDims, LayoutItem } from './svg-types.js';
 import {
   hu2mm, escapeXml, attr, intAttr, children, find,
@@ -356,19 +357,23 @@ function renderRectShape(
     fillAttr = rect.getAttribute('fillColor') || 'none';
   } else if (kind === 'gradient') {
     const colors = (rect.getAttribute('gradientColors') || '').split(',').filter(Boolean);
-    const angle = parseInt(rect.getAttribute('gradientAngle') || '0', 10) || 0;
     if (colors.length >= 1) {
-      const gid = nextGradId();
-      // HWP shear angle: 0° = top-to-bottom, 90° = left-to-right.
-      const rad = (angle * Math.PI) / 180;
-      const dx = Math.sin(rad), dy = Math.cos(rad);
-      const stops = colors.map((c, i) => {
-        const pct = colors.length === 1 ? 100 : (i * 100 / (colors.length - 1));
-        return `<stop offset="${pct.toFixed(2)}%" stop-color="${escapeXml(c)}"/>`;
-      }).join('');
-      // Use gradientUnits="userSpaceOnUse" with a vector spanning the rect.
-      defs = `<defs><linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="${x.toFixed(2)}" y1="${y.toFixed(2)}" x2="${(x + w * dx).toFixed(2)}" y2="${(y + h * dy).toFixed(2)}">${stops}</linearGradient></defs>`;
-      fillAttr = `url(#${gid})`;
+      const num = (name: string, def: number) => {
+        const v = parseInt(rect.getAttribute(name) || '', 10);
+        return Number.isFinite(v) ? v : def;
+      };
+      const typeNum = num('gradientType', 1);
+      const g = svgGradation({
+        type: ({ 1: 'LINEAR', 2: 'RADIAL', 3: 'CONICAL', 4: 'SQUARE' } as Record<number, string>)[typeNum] ?? 'LINEAR',
+        angle: num('gradientAngle', 0),
+        centerX: num('gradientCenterX', 0),
+        centerY: num('gradientCenterY', 0),
+        step: num('gradientStep', 0),
+        stepCenter: num('gradientStepCenter', 50),
+        colors: colors.map(escapeXml),
+      }, nextGradId(), x, y, w, h);
+      defs = g.defs;
+      fillAttr = g.fill;
     }
   }
   const svg = `${defs}<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${fillAttr}" stroke="none"/>`;

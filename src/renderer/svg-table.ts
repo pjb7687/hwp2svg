@@ -2,6 +2,7 @@
  * Table rendering for the SVG renderer.
  */
 
+import { svgGradation, gradationOf } from './gradient.js';
 import type { Caches, BorderFillInfo, PageDims, LayoutItem, TableResult } from './svg-types.js';
 import {
   hu2mm, escapeXml, attr, intAttr, find, children, findChild,
@@ -41,6 +42,12 @@ function paraTotalHeightMm(paraEl: Element): number {
  *  borderFills, `<defs><linearGradient>...` + a rect referencing it. */
 function cellFillSvg(bf: BorderFillInfo | undefined, x: number, y: number, w: number, h: number, caches?: Caches): string {
   if (!bf) return '';
+  // A gradation wins over the plain face colour when a fillBrush carries both
+  // (HWP draws the gradient; the solid colour is only the 색 tab's leftover).
+  if (bf.gradientColors && bf.gradientColors.length > 0) {
+    const { defs, fill } = svgGradation(gradationOf(bf), `hwp-cell-grad-${_gradIdCounter++}`, x, y, w, h);
+    return `${defs}<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${fill}" stroke="none"/>`;
+  }
   if (bf.fillColor) {
     return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${bf.fillColor}" stroke="none"/>`;
   }
@@ -56,24 +63,6 @@ function cellFillSvg(bf: BorderFillInfo | undefined, x: number, y: number, w: nu
       const aspect = (mode === 'RESIZE') ? 'none' : 'xMidYMid meet';
       return `<image preserveAspectRatio="${aspect}" xlink:href="${href}" href="${href}" x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}"/>`;
     }
-  }
-  if (bf.gradientColors && bf.gradientColors.length > 0) {
-    if (bf.gradientColors.length === 1) {
-      return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${bf.gradientColors[0]}" stroke="none"/>`;
-    }
-    const gid = `hwp-cell-grad-${_gradIdCounter++}`;
-    const angle = bf.gradientAngle ?? 0;
-    // HWP shear angle: 0° = top-to-bottom, 90° = left-to-right (matches
-    // Hancom Office behaviour). Vector components dx=sin, dy=cos give the
-    // correct direction of gradient progression.
-    const rad = (angle * Math.PI) / 180;
-    const dx = Math.sin(rad), dy = Math.cos(rad);
-    const stops = bf.gradientColors.map((c, i) => {
-      const pct = (i * 100 / (bf.gradientColors!.length - 1));
-      return `<stop offset="${pct.toFixed(2)}%" stop-color="${c}"/>`;
-    }).join('');
-    const defs = `<defs><linearGradient id="${gid}" gradientUnits="userSpaceOnUse" x1="${x.toFixed(2)}" y1="${y.toFixed(2)}" x2="${(x + w * dx).toFixed(2)}" y2="${(y + h * dy).toFixed(2)}">${stops}</linearGradient></defs>`;
-    return `${defs}<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="url(#${gid})" stroke="none"/>`;
   }
   return '';
 }
@@ -547,7 +536,7 @@ export function renderCellContent(
   // Content items: either text lines or nested tables, in paragraph order.
   // spacingBeforeMm is set on the FIRST item of each paragraph, spacingAfterMm
   // on the LAST item, so the render loop can add paragraph 앞/뒤 margins.
-  type ContentItem = ({ kind: 'line'; line: LineInfo } | { kind: 'table'; tbl: Element; heightMm: number; outMarginTopMm: number; outMarginBottomMm: number; outMarginLeftMm: number; outMarginRightMm: number; vertposMm?: number }) & { spacingBeforeMm?: number; spacingAfterMm?: number };
+  type ContentItem = ({ kind: 'line'; line: LineInfo } | { kind: 'table'; tbl: Element; heightMm: number; outMarginTopMm: number; outMarginBottomMm: number; outMarginLeftMm: number; outMarginRightMm: number; vertposMm?: number; paraEl: Element }) & { spacingBeforeMm?: number; spacingAfterMm?: number };
   const contentItems: ContentItem[] = [];
   const allLines: LineInfo[] = [];
   let totalContentH = mTop + mBottom; // start with vertical margins
@@ -631,7 +620,7 @@ export function renderCellContent(
         const omBottom = hu2mm(omEl ? intAttr(omEl, 'bottom', 0) : intAttr(nestedTbl, 'outMarginBottom', 0));
         const omLeft = hu2mm(omEl ? intAttr(omEl, 'left', 0) : intAttr(nestedTbl, 'outMarginLeft', 0));
         const omRight = hu2mm(omEl ? intAttr(omEl, 'right', 0) : intAttr(nestedTbl, 'outMarginRight', 0));
-        contentItems.push({ kind: 'table', tbl: nestedTbl, heightMm: nestedH, outMarginTopMm: omTop, outMarginBottomMm: omBottom, outMarginLeftMm: omLeft, outMarginRightMm: omRight, vertposMm: segVertpos });
+        contentItems.push({ kind: 'table', tbl: nestedTbl, heightMm: nestedH, outMarginTopMm: omTop, outMarginBottomMm: omBottom, outMarginLeftMm: omLeft, outMarginRightMm: omRight, vertposMm: segVertpos, paraEl });
       }
       continue;
     }
@@ -823,7 +812,7 @@ export function renderCellContent(
         const omBottom = hu2mm(omEl ? intAttr(omEl, 'bottom', 0) : intAttr(nestedTbl, 'outMarginBottom', 0));
         const omLeft = hu2mm(omEl ? intAttr(omEl, 'left', 0) : intAttr(nestedTbl, 'outMarginLeft', 0));
         const omRight = hu2mm(omEl ? intAttr(omEl, 'right', 0) : intAttr(nestedTbl, 'outMarginRight', 0));
-        contentItems.push({ kind: 'table', tbl: nestedTbl, heightMm: nestedH, outMarginTopMm: omTop, outMarginBottomMm: omBottom, outMarginLeftMm: omLeft, outMarginRightMm: omRight, vertposMm: paraLineTopMm });
+        contentItems.push({ kind: 'table', tbl: nestedTbl, heightMm: nestedH, outMarginTopMm: omTop, outMarginBottomMm: omBottom, outMarginLeftMm: omLeft, outMarginRightMm: omRight, vertposMm: paraLineTopMm, paraEl });
         totalContentH += nestedH + omTop + omBottom;
       }
     }
@@ -910,24 +899,40 @@ export function renderCellContent(
         const candidateY = cellContentY + item.vertposMm + item.outMarginTopMm;
         if (candidateY > tableY) tableY = candidateY;
       }
-      // Inline (treatAsChar=1) nested tables sit at the RUN START of a HWP
-      // hanging paragraph, which is leftMargin + |indent| (body-line
-      // position). All inline tables in the same outer cell share the same
-      // effective anchor, so use the FIRST cell paragraph's indent as the
-      // representative value — this matches HWP's rendering that treats
-      // stacked inline wrappers as sharing a common text baseline anchor.
-      const firstPara = cellParas[0];
+      // Inline (treatAsChar=1) nested tables sit at the RUN START of their
+      // HWP paragraph, which for a hanging paragraph is leftMargin + |indent|
+      // (body-line position). Take it from the paragraph that holds the table:
+      // borrowing the first cell paragraph's indent pushed tables that sit in
+      // an unindented paragraph to the right, past the cell edge, where the
+      // cell clip cut off their right border and text.
       let runOffsetMm = 0;
-      if (firstPara) {
-        const firstPrIdRef = attr(firstPara, 'paraPrIDRef', attr(firstPara, 'paraPrId', ''));
-        const firstShape = firstPrIdRef ? caches.paraShapes.get(firstPrIdRef) : undefined;
-        if (firstShape) {
-          runOffsetMm += hu2mm(firstShape.leftMargin);
-          if (firstShape.indent < 0) runOffsetMm += hu2mm(-firstShape.indent);
-          else if (firstShape.indent > 0) runOffsetMm += hu2mm(firstShape.indent);
-        }
+      const ownPrIdRef = attr(item.paraEl, 'paraPrIDRef', attr(item.paraEl, 'paraPrId', ''));
+      const ownShape = ownPrIdRef ? caches.paraShapes.get(ownPrIdRef) : undefined;
+      if (ownShape) {
+        runOffsetMm += hu2mm(ownShape.leftMargin);
+        if (ownShape.indent < 0) runOffsetMm += hu2mm(-ownShape.indent);
+        else if (ownShape.indent > 0) runOffsetMm += hu2mm(ownShape.indent);
       }
-      const tableX = textX + runOffsetMm + item.outMarginLeftMm;
+      let tableX = textX + runOffsetMm + item.outMarginLeftMm;
+      const nestedSz = find(item.tbl, 'sz');
+      const nestedW = nestedSz ? hu2mm(intAttr(nestedSz, 'width', 0)) : 0;
+      // A treat-as-char table is a character of its line, so the paragraph's
+      // CENTER/RIGHT alignment places it too, within the line box Hancom saved
+      // (lineseg horzpos/horzsize; the hanging indent does not shift it).
+      const align = ownShape?.alignment;
+      if (nestedW > 0 && (align === 2 || align === 3)) {
+        const seg = children(children(item.paraEl, 'linesegarray')[0] ?? item.paraEl, 'lineseg')[0];
+        const lineStart = seg ? hu2mm(intAttr(seg, 'horzpos', 0)) : hu2mm(ownShape?.leftMargin ?? 0);
+        const lineW = seg && intAttr(seg, 'horzsize', 0) > 0
+          ? hu2mm(intAttr(seg, 'horzsize', 0))
+          : textWidth - hu2mm(ownShape?.leftMargin ?? 0) - hu2mm(ownShape?.rightMargin ?? 0);
+        const slack = lineW - (item.outMarginLeftMm + nestedW + item.outMarginRightMm);
+        if (slack > 0) tableX = textX + lineStart + item.outMarginLeftMm + (align === 3 ? slack / 2 : slack);
+      }
+      // Hancom lets a nested table run into the cell's right margin but never
+      // past the cell: keep its right edge (and right border) inside the cell.
+      const overflow = tableX + nestedW + item.outMarginRightMm - (x + cellW);
+      if (nestedW > 0 && overflow > 0) tableX = Math.max(x + item.outMarginLeftMm, tableX - overflow);
       const nestedResult = renderTableEl(item.tbl, caches, tableX, tableY, textWidth - item.outMarginLeftMm - item.outMarginRightMm);
       if (nestedResult) {
         textY = tableY;

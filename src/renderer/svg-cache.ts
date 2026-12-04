@@ -267,6 +267,10 @@ export function buildCaches(header: Document, binData?: Map<number, string>): Ca
     let fillColor: string | null = null;
     let gradientType: string | undefined;
     let gradientAngle: number | undefined;
+    let gradientCenterX: number | undefined;
+    let gradientCenterY: number | undefined;
+    let gradientStep: number | undefined;
+    let gradientStepCenter: number | undefined;
     let gradientColors: string[] | undefined;
     let imageFillMode: string | undefined;
     let imageBinDataId: number | undefined;
@@ -285,6 +289,11 @@ export function buildCaches(header: Document, binData?: Map<number, string>): Ca
         if (gradation) {
           gradientType = attr(gradation, 'type', 'LINEAR');
           gradientAngle = parseInt(attr(gradation, 'angle', '0'), 10) || 0;
+          gradientCenterX = parseInt(attr(gradation, 'centerX', '0'), 10) || 0;
+          gradientCenterY = parseInt(attr(gradation, 'centerY', '0'), 10) || 0;
+          gradientStep = parseInt(attr(gradation, 'step', '0'), 10) || 0;
+          const sc = parseInt(attr(gradation, 'stepCenter', '50'), 10);
+          gradientStepCenter = Number.isFinite(sc) ? sc : 50;
           gradientColors = [];
           for (const c of children(gradation, 'color')) {
             const v = attr(c, 'value', '');
@@ -329,6 +338,10 @@ export function buildCaches(header: Document, binData?: Map<number, string>): Ca
       fillColor,
       gradientType,
       gradientAngle,
+      gradientCenterX,
+      gradientCenterY,
+      gradientStep,
+      gradientStepCenter,
       gradientColors,
       imageFillMode,
       imageBinDataId,

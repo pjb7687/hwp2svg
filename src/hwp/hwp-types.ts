@@ -129,6 +129,10 @@ export interface BorderFillInfo {
   /** Gradient fill (HWP 표 28, bit 2). Colors stored as raw COLORREF UINT32. */
   gradientType?: number;
   gradientAngle?: number;
+  gradientCenterX?: number;   // 가로 중심, 0..100 (% of the box)
+  gradientCenterY?: number;   // 세로 중심, 0..100
+  gradientStep?: number;      // 번짐 정도: number of colour bands, 0..255
+  gradientStepCenter?: number; // 번짐 중심, 0..100 (추가 채우기 속성)
   gradientColors?: number[];
   /** Image fill (HWP 표 28, bit 1). imageBinDataId → BinData record. */
   imageFillType?: number;   // 0=TILE_ALL, 5=RESIZE, 6=CENTER, ...
@@ -327,6 +331,10 @@ export interface RectFillInfo {
   color?: string;             // solid: #RRGGBB
   gradientType?: number;      // 1=LINEAR, 2=CIRCULAR, 3=CONICAL, 4=RECTANGULAR
   gradientAngle?: number;     // degrees
+  gradientCenterX?: number;   // 0..100
+  gradientCenterY?: number;   // 0..100
+  gradientStep?: number;      // 번짐 정도 (bands)
+  gradientStepCenter?: number; // 번짐 중심 0..100
   gradientColors?: string[];  // ["#RRGGBB", …] in stop order
 }
 

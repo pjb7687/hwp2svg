@@ -250,6 +250,22 @@ export function parseBorderFill(data: Uint8Array, id: number): BorderFillInfo {
       info.fillPatternType = dv.getInt32(pos + 8, true);
       pos += 12;
     }
+    // HWP stores the variants in the order solid, gradient, image (hwplib
+    // ForFillInfo, confirmed against Hancom files that combine gradient and
+    // image), not in bit order.
+    if ((fillType & 4) !== 0) {
+      const g = readGradation(data, pos);
+      if (g) {
+        info.gradientType = g.type;
+        info.gradientAngle = g.angle;
+        info.gradientCenterX = g.centerX;
+        info.gradientCenterY = g.centerY;
+        info.gradientStep = g.step;
+        info.gradientStepCenter = 50;
+        info.gradientColors = g.colors;
+        pos = g.end;
+      }
+    }
     // Image fill (표 28, bit 1). Layout: BYTE flags, INT8 brightness, INT8
     // contrast, BYTE effect, UINT16 bindata_id.
     if ((fillType & 2) !== 0 && pos + 6 <= data.length) {
@@ -260,37 +276,55 @@ export function parseBorderFill(data: Uint8Array, id: number): BorderFillInfo {
       info.imageBinDataId = dv.getUint16(pos, true);
       pos += 2;
     }
-    // Gradient fill (표 28, bit 2). Layout (from hwp5 pyhwp source):
-    //   BYTE   type   (1=LINEAR, 2=CIRCULAR, 3=CONICAL, 4=RECTANGULAR)
-    //   UINT32 shear  (angle in degrees)
-    //   UINT32 centerX
-    //   UINT32 centerY
-    //   UINT32 blur   (0-100)
-    //   UINT32 count
-    //   (if count > 2:) UINT32 stops[count]  -- spec says so, in practice sometimes omitted
-    //   COLORREF colors[count]
-    if ((fillType & 4) !== 0 && pos + 21 <= data.length) {
-      const gradType = data[pos]; pos += 1;
-      const gradAngle = dv.getUint32(pos, true); pos += 4;
-      pos += 4; // centerX
-      pos += 4; // centerY
-      pos += 4; // blur
-      const numColors = dv.getUint32(pos, true); pos += 4;
-      if (numColors > 2 && pos + 4 * numColors <= data.length) {
-        pos += 4 * numColors; // color-stop positions when > 2
-      }
-      const colors: number[] = [];
-      for (let c = 0; c < numColors && pos + 4 <= data.length; c++) {
-        colors.push(dv.getUint32(pos, true));
-        pos += 4;
-      }
-      info.gradientType = gradType;
-      info.gradientAngle = gradAngle;
-      info.gradientColors = colors;
-    }
+    const stepCenter = readGradationStepCenter(data, pos, fillType);
+    if (stepCenter !== undefined && info.gradientColors) info.gradientStepCenter = stepCenter;
   }
 
   return info;
+}
+
+/** 그러데이션 채우기 (HWP 5.0 표 28/30) as Hancom actually writes it. The spec
+ *  table lists INT16 fields, but real files (and hwplib/pyhwp/rhwp) use:
+ *    BYTE   type      1 줄무늬(LINEAR) 2 원형(RADIAL) 3 원뿔(CONICAL) 4 사각(SQUARE)
+ *    INT32  angle     기울임, degrees
+ *    INT32  centerX   가로 중심, 0..100 (% of the box)
+ *    INT32  centerY   세로 중심, 0..100
+ *    INT32  step      번짐 정도 (number of colour bands, 0..255)
+ *    UINT32 count     색 개수
+ *    INT32  pos[count]   only when count > 2 (색이 바뀌는 곳)
+ *    COLORREF colors[count]
+ *  Returns undefined when the record is too short to hold the header. */
+export function readGradation(data: Uint8Array, pos: number): {
+  type: number; angle: number; centerX: number; centerY: number; step: number;
+  colors: number[]; end: number;
+} | undefined {
+  if (pos + 21 > data.length) return undefined;
+  const dv = dataView(data);
+  const type = data[pos];
+  const angle = dv.getInt32(pos + 1, true);
+  const centerX = dv.getInt32(pos + 5, true);
+  const centerY = dv.getInt32(pos + 9, true);
+  const step = dv.getInt32(pos + 13, true);
+  const count = dv.getUint32(pos + 17, true);
+  let p = pos + 21;
+  if (count > 256) return undefined;
+  if (count > 2) p += 4 * count; // colour-change positions
+  const colors: number[] = [];
+  for (let c = 0; c < count && p + 4 <= data.length; c++) {
+    colors.push(dv.getUint32(p, true));
+    p += 4;
+  }
+  return { type, angle, centerX, centerY, step, colors, end: p };
+}
+
+/** 추가 채우기 속성 after the fill variants: DWORD size + BYTE[size]. For a
+ *  gradient fill its first byte is the 번짐 중심 (step center, 0..100). */
+export function readGradationStepCenter(data: Uint8Array, pos: number, fillType: number): number | undefined {
+  if ((fillType & 4) === 0 || pos + 4 > data.length) return undefined;
+  const size = dataView(data).getUint32(pos, true);
+  if (size < 1 || pos + 5 > data.length) return undefined;
+  const v = data[pos + 4];
+  return v <= 100 ? v : undefined;
 }
 
 export function parseTabDef(data: Uint8Array): TabDefInfo {

@@ -111,6 +111,27 @@ function borderWidthStr(n: number): string {
   return `${BORDER_WIDTHS[n] ?? 0.1} mm`;
 }
 
+// HWP 5.0 gradation type (1 줄무늬, 2 원형, 3 원뿔, 4 사각) → OWPML GradationType.
+const GRADATION_TYPE_MAP: Record<number, string> = { 1: 'LINEAR', 2: 'RADIAL', 3: 'CONICAL', 4: 'SQUARE' };
+
+interface GradationFields {
+  type?: number; angle?: number; centerX?: number; centerY?: number;
+  step?: number; stepCenter?: number; colors: string[];
+}
+
+/** <hc:gradation> with every field HWP stores: 기울임 (angle), 가로/세로 중심
+ *  (centerX/centerY, 0..100), 번짐 정도 (step), 번짐 중심 (stepCenter). */
+function gradationXml(g: GradationFields, indent: string): string[] {
+  const typeStr = GRADATION_TYPE_MAP[g.type ?? 1] ?? 'LINEAR';
+  const out = [
+    `${indent}<hc:gradation type="${typeStr}" angle="${g.angle ?? 0}" centerX="${g.centerX ?? 0}" centerY="${g.centerY ?? 0}" ` +
+    `step="${g.step ?? 0}" colorNum="${g.colors.length}" stepCenter="${g.stepCenter ?? 50}" alpha="0">`,
+  ];
+  for (const c of g.colors) out.push(`${indent}  <hc:color value="${c}"/>`);
+  out.push(`${indent}</hc:gradation>`);
+  return out;
+}
+
 function generateBorderFillXml(bf: BorderFillInfo, indent: string): string {
   const i2 = indent + '  ';
   const lines: string[] = [];
@@ -131,13 +152,24 @@ function generateBorderFillXml(bf: BorderFillInfo, indent: string): string {
     lines.push(`${i2}<hh:diagonal type="${borderTypeStr(bf.diagonalType)}" width="${borderWidthStr(bf.diagonalWidth)}" color="${colorrefToHex(bf.diagonalColor)}"/>`);
   }
 
+  // <hc:fillBrush> holds every variant the BorderFill carries, in OWPML order
+  // (winBrush, gradation, imgBrush). The old if/else chain dropped a gradient
+  // whenever the solid bit was also set.
+  const brush: string[] = [];
   if (bf.fillColor !== null) {
     const fc = colorrefToHexOrNone(bf.fillColor);
     const bc = bf.fillBackColor !== null ? colorrefToHexWithAlpha(bf.fillBackColor) : 'none';
-    lines.push(`${i2}<hc:fillBrush>`);
-    lines.push(`${i2}  <hc:winBrush faceColor="${fc}" hatchColor="${bc}" alpha="0"/>`);
-    lines.push(`${i2}</hc:fillBrush>`);
-  } else if (bf.imageBinDataId) {
+    brush.push(`${i2}  <hc:winBrush faceColor="${fc}" hatchColor="${bc}" alpha="0"/>`);
+  }
+  if (bf.gradientColors && bf.gradientColors.length > 0) {
+    brush.push(...gradationXml({
+      type: bf.gradientType, angle: bf.gradientAngle,
+      centerX: bf.gradientCenterX, centerY: bf.gradientCenterY,
+      step: bf.gradientStep, stepCenter: bf.gradientStepCenter,
+      colors: bf.gradientColors.map(colorrefToHexOrNone),
+    }, `${i2}  `));
+  }
+  if (bf.imageBinDataId) {
     // HWP image fill (표 28, bit 1). Encode as <hc:imgBrush> so the renderer
     // can look up the BinData and paint the cell background with the image.
     const modeMap: Record<number, string> = {
@@ -148,23 +180,13 @@ function generateBorderFillXml(bf: BorderFillInfo, indent: string): string {
       12: 'RIGHT_MIDDLE', 13: 'RIGHT_TOP', 14: 'RIGHT_BOTTOM', 15: 'NONE',
     };
     const mode = modeMap[bf.imageFillType ?? 5] ?? 'RESIZE';
+    brush.push(`${i2}  <hc:imgBrush mode="${mode}">`);
+    brush.push(`${i2}    <hc:image binaryItemIDRef="${bf.imageBinDataId}"/>`);
+    brush.push(`${i2}  </hc:imgBrush>`);
+  }
+  if (brush.length > 0) {
     lines.push(`${i2}<hc:fillBrush>`);
-    lines.push(`${i2}  <hc:imgBrush mode="${mode}">`);
-    lines.push(`${i2}    <hc:image binaryItemIDRef="${bf.imageBinDataId}"/>`);
-    lines.push(`${i2}  </hc:imgBrush>`);
-    lines.push(`${i2}</hc:fillBrush>`);
-  } else if (bf.gradientColors && bf.gradientColors.length > 0) {
-    // HWP gradient fill (표 28). Serialize stops as <hc:color> children of
-    // <hc:gradation>. Type 1=LINEAR (angle), 2=RADIAL (centerX/centerY),
-    // 3=CONICAL, 4=RECTANGULAR — the renderer only needs colors + angle.
-    const typeMap: Record<number, string> = { 1: 'LINEAR', 2: 'RADIAL', 3: 'CONICAL', 4: 'SQUARE' };
-    const typeStr = typeMap[bf.gradientType ?? 1] ?? 'LINEAR';
-    lines.push(`${i2}<hc:fillBrush>`);
-    lines.push(`${i2}  <hc:gradation type="${typeStr}" angle="${bf.gradientAngle ?? 0}" centerX="0" centerY="0" step="0" colorNum="${bf.gradientColors.length}">`);
-    for (const c of bf.gradientColors) {
-      lines.push(`${i2}    <hc:color value="${colorrefToHexOrNone(c)}"/>`);
-    }
-    lines.push(`${i2}  </hc:gradation>`);
+    lines.push(...brush);
     lines.push(`${i2}</hc:fillBrush>`);
   }
 
@@ -954,6 +976,10 @@ function generateRectXml(rect: RectControlInfo, indent: string): string {
   } else if (rect.fill.kind === 'gradient') {
     attrs.push(`gradientType="${rect.fill.gradientType ?? 1}"`);
     attrs.push(`gradientAngle="${rect.fill.gradientAngle ?? 0}"`);
+    attrs.push(`gradientCenterX="${rect.fill.gradientCenterX ?? 0}"`);
+    attrs.push(`gradientCenterY="${rect.fill.gradientCenterY ?? 0}"`);
+    attrs.push(`gradientStep="${rect.fill.gradientStep ?? 0}"`);
+    attrs.push(`gradientStepCenter="${rect.fill.gradientStepCenter ?? 50}"`);
     attrs.push(`gradientColors="${(rect.fill.gradientColors ?? []).join(',')}"`);
   }
   if (!rect.paragraphs || rect.paragraphs.length === 0) {

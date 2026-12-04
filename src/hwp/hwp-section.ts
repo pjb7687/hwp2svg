@@ -4,6 +4,7 @@
 
 import { parseRecords, dataView, type HwpRecord } from './record.js';
 import * as TAG from './constants.js';
+import { readGradation, readGradationStepCenter } from './hwp-docinfo.js';
 import type {
   PageDefInfo, TextRunInfo, LineSegInfo, ParaInfo, ControlInfo,
   TableControlInfo, CellInfo, SectionDefInfo, FootnoteShapeInfo, PageBorderFillInfo, PicControlInfo, RectControlInfo, RectFillInfo,
@@ -38,10 +39,32 @@ function colorRefToHex(colorref: number): string {
   return `#${r.toString(16).padStart(2, '0').toUpperCase()}${g.toString(16).padStart(2, '0').toUpperCase()}${b.toString(16).padStart(2, '0').toUpperCase()}`;
 }
 
+/** Line and fill of a rectangle's first HWPTAG_SHAPE_COMPONENT record (data
+ *  starts with the two ctrl ids, '$rec' '$rec').
+ *  개체 요소 공통 속성 = 8 (two chids) + 42 (표 83) bytes, then rendering info
+ *  (표 84) = 2 (cnt) + 48 (translation) + cnt × 96 (scale + rotation), then
+ *  테두리 선 정보 (표 86): COLORREF color + INT32 width + UINT32 attributes +
+ *  BYTE outline style = 13 bytes, then 채우기 정보 (표 28). Reading the line as
+ *  11 bytes shifted the fill by two bytes: gradient rectangles came out as a
+ *  near-black solid and unfilled ones as black. */
+export function parseRectComponentFill(b: Uint8Array): { borderColor: string; borderWidth: number; fill: RectFillInfo } | undefined {
+  if (b.length < 52) return undefined;
+  const rdv = dataView(b);
+  const renderStart = 50;
+  const srCount = rdv.getUint16(renderStart, true);
+  const borderStart = renderStart + 2 + 48 + srCount * 96;
+  if (b.length < borderStart + 13) return undefined;
+  return {
+    borderColor: colorRefToHex(rdv.getUint32(borderStart, true)),
+    borderWidth: rdv.getInt32(borderStart + 4, true),
+    fill: parseFillInfo(b, borderStart + 13),
+  };
+}
+
 /** Parse the 채우기 정보 (Fill Info, HWP 5.0 spec 표 28) starting at `off`.
  *  Returns { kind, color, gradientType, gradientAngle, gradientColors } — only
  *  the fields relevant to the selected kind are populated. */
-function parseFillInfo(data: Uint8Array, off: number): RectFillInfo {
+export function parseFillInfo(data: Uint8Array, off: number): RectFillInfo {
   const dv = dataView(data);
   if (off + 4 > data.length) return { kind: 'none' };
   const type = dv.getUint32(off, true);
@@ -56,36 +79,35 @@ function parseFillInfo(data: Uint8Array, off: number): RectFillInfo {
     pos += 12; // COLORREF bg + COLORREF pattern + INT32 pattern type
   }
 
-  let gradientType: number | undefined;
-  let gradientAngle: number | undefined;
-  let gradientColors: string[] | undefined;
-  // Layout (per hwp5 pyhwp): BYTE type, UINT32 shear, UINT32 x, UINT32 y,
-  // UINT32 blur, UINT32 count, [UINT32 stops[count] if count>2], COLORREF colors[count]
-  if (has_gradient && pos + 21 <= data.length) {
-    gradientType = data[pos]; pos += 1;
-    gradientAngle = dv.getUint32(pos, true); pos += 4;
-    /* centerX */ pos += 4;
-    /* centerY */ pos += 4;
-    /* blur    */ pos += 4;
-    const numColors = dv.getUint32(pos, true); pos += 4;
-    if (numColors > 2 && pos + 4 * numColors <= data.length) {
-      pos += 4 * numColors; // color-stop positions when > 2
-    }
-    gradientColors = [];
-    for (let c = 0; c < numColors && pos + 4 <= data.length; c++) {
-      gradientColors.push(colorRefToHex(dv.getUint32(pos, true)));
-      pos += 4;
+  // Order on disk is solid, gradient, image (see parseBorderFill).
+  let gradient: RectFillInfo | undefined;
+  if (has_gradient) {
+    const g = readGradation(data, pos);
+    if (g) {
+      gradient = {
+        kind: 'gradient',
+        gradientType: g.type,
+        gradientAngle: g.angle,
+        gradientCenterX: g.centerX,
+        gradientCenterY: g.centerY,
+        gradientStep: g.step,
+        gradientStepCenter: 50,
+        gradientColors: g.colors.map(colorRefToHex),
+      };
+      pos = g.end;
     }
   }
+  if (has_image && pos + 6 <= data.length) pos += 6;
+  const stepCenter = readGradationStepCenter(data, pos, type);
+  if (gradient && stepCenter !== undefined) gradient.gradientStepCenter = stepCenter;
 
-  if (has_gradient && gradientColors && gradientColors.length > 0) {
-    return { kind: 'gradient', gradientType, gradientAngle, gradientColors };
+  if (gradient && gradient.gradientColors && gradient.gradientColors.length > 0) {
+    return gradient;
   }
   if (has_solid && solidColor) {
     return { kind: 'solid', color: solidColor };
   }
   // Image and no-fill fall through to "none" for now.
-  void has_image;
   return { kind: 'none' };
 }
 
@@ -864,23 +886,12 @@ export function parseControl(
           : '';
         shapeKind = (/^\$[a-z]{3}$/.test(chid1) ? chid1 : chid0);
 
-        // For $rec, parse the trailing BorderLine + Fill Info per spec 표 81.
-        // 개체 요소 공통 속성 base = 8 (chid0+chid) + 42 (표 83 base) = 50 bytes.
-        // Rendering info (표 84) = 2 (cnt) + 48 (translation) + cnt * 96
-        //                       (scale + rotation matrices).
-        if (shapeKind === '$rec' && b.length >= 52) {
-          const rdv = dataView(b);
-          const renderStart = 50;
-          const srCount = rdv.getUint16(renderStart, true);
-          const renderLen = 2 + 48 + srCount * 96;
-          const borderStart = renderStart + renderLen;
-          // BorderLine (표 86): COLORREF (4) + INT16 (2) + UINT32 (4) + BYTE (1) = 11
-          if (b.length >= borderStart + 11) {
-            const bcolor = rdv.getUint32(borderStart, true);
-            rectBorderColor = colorRefToHex(bcolor);
-            rectBorderWidth = rdv.getInt16(borderStart + 4, true);
-            const fillStart = borderStart + 11;
-            rectFill = parseFillInfo(b, fillStart);
+        if (shapeKind === '$rec') {
+          const parsed = parseRectComponentFill(b);
+          if (parsed) {
+            rectBorderColor = parsed.borderColor;
+            rectBorderWidth = parsed.borderWidth;
+            rectFill = parsed.fill;
           }
         }
       }

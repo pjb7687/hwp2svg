@@ -7,6 +7,7 @@
  * as closely as possible while remaining editable / searchable HTML.
  */
 
+import { cssGradation, gradationOf } from './gradient.js';
 import type { HwpxDom } from '../hwpx/loader.js';
 import type { Caches, CharShapeInfo, ParaShapeInfo, BorderFillInfo } from './svg-types.js';
 import {
@@ -161,6 +162,14 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
 
   const pStyle = paragraphStyle(paraShape);
   const bulletChar = getBulletChar(paraShape, caches);
+  // A paragraph with no text still takes the height of its own character shape
+  // in HWP (a thin bar is often a cell holding one empty 1pt paragraph). Without
+  // an explicit size the empty <p> inherited the page font and blew such rows up.
+  const firstRun = children(paraEl, 'run')[0];
+  const firstCs = firstRun ? caches.charShapes.get(attr(firstRun, 'charPrIDRef', '')) : undefined;
+  const emptyStyle = firstCs
+    ? pStyle.replace(/^ style="/, ` style="font-size:${hu2mm(firstCs.height).toFixed(2)}mm;`)
+    : pStyle;
 
   // Split the paragraph's children into runs of inline content, separated by
   // block-level items (nested tables) that can't sit inside <p>.
@@ -220,7 +229,7 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
   // If the paragraph is entirely empty (no inline text and no tables), emit a
   // single empty <p> so vertical spacing still shows up.
   if (chunks.length === 0) {
-    parts.push(`<p${pStyle}>&#8203;</p>`);
+    parts.push(`<p${emptyStyle}>&#8203;</p>`);
     return parts;
   }
 
@@ -231,12 +240,14 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
 
   for (const chunk of chunks) {
     if (chunk.kind === 'inline') {
-      const html = chunk.html.trim() ? chunk.html : '&#8203;';
+      const blank = !chunk.html.trim();
+      const html = blank ? '&#8203;' : chunk.html;
       const prefix = !bulletUsed ? bulletPrefix : '';
       bulletUsed = true;
-      parts.push(`<p${pStyle}>${prefix}${html}</p>`);
+      parts.push(`<p${blank && !prefix ? emptyStyle : pStyle}>${prefix}${html}</p>`);
     } else {
-      parts.push(renderTable(chunk.el, caches));
+      // A treat-as-char table follows its paragraph's CENTER/RIGHT alignment.
+      parts.push(renderTable(chunk.el, caches, paraShape?.alignment));
     }
   }
 
@@ -374,7 +385,7 @@ function renderPicture(picEl: Element, caches: Caches): string {
 
 // ── Table rendering ──
 
-function renderTable(tblEl: Element, caches: Caches): string {
+function renderTable(tblEl: Element, caches: Caches, paraAlign?: number): string {
   const rows = children(tblEl, 'tr');
   if (rows.length === 0) return '';
 
@@ -393,6 +404,8 @@ function renderTable(tblEl: Element, caches: Caches): string {
   const declaredWidth = szEl ? hu2mm(intAttr(szEl, 'width', 0)) : 0;
   if (declaredWidth > 0) tableDecl.push(`width:${declaredWidth.toFixed(2)}mm`);
   tableDecl.push('table-layout:fixed');
+  if (paraAlign === 3) tableDecl.push('margin-left:auto;margin-right:auto');
+  else if (paraAlign === 2) tableDecl.push('margin-left:auto;margin-right:0');
 
   // 쪽 경계에서 나눔 (hp:tbl pageBreak): CELL = 나눔 (rows split, cell text too), TABLE = 셀 단위로 나눔
   // (rows stay whole), NONE = 나누지 않음 (the table stays on one page). Print and paged previews honour it
@@ -522,7 +535,7 @@ function renderCell(cellEl: Element, caches: Caches, tableBf: BorderFillInfo | u
   decl.push(`vertical-align:${va}`);
   const borders = cellBorderStyles(bf);
   decl.push(...borders);
-  const fill = cellFillStyle(bf, caches);
+  const fill = cellFillStyle(bf, caches, szEl ? hu2mm(intAttr(szEl, 'width', 0)) : 1, hu2mm(cellHeightHu));
   if (fill) decl.push(fill);
 
   const attrs: string[] = [];
@@ -577,8 +590,10 @@ function normalizeWidth(w: string): string {
   return s;
 }
 
-function cellFillStyle(bf: BorderFillInfo | undefined, caches: Caches): string {
+function cellFillStyle(bf: BorderFillInfo | undefined, caches: Caches, wMm = 1, hMm = 1): string {
   if (!bf) return '';
+  // Gradation first: when a fillBrush carries both, HWP paints the gradient.
+  if (bf.gradientColors && bf.gradientColors.length > 0) return cssGradation(gradationOf(bf), wMm, hMm);
   if (bf.fillColor) return `background-color:${bf.fillColor}`;
   if (bf.imageBinDataId) {
     const href = caches.binData?.get(bf.imageBinDataId);
@@ -586,13 +601,6 @@ function cellFillStyle(bf: BorderFillInfo | undefined, caches: Caches): string {
       const size = (bf.imageFillMode ?? 'RESIZE') === 'RESIZE' ? 'cover' : 'contain';
       return `background:url(${href}) center/${size} no-repeat`;
     }
-  }
-  if (bf.gradientColors && bf.gradientColors.length > 0) {
-    if (bf.gradientColors.length === 1) return `background-color:${bf.gradientColors[0]}`;
-    const angle = bf.gradientAngle ?? 0;
-    // HWP: 0° = top-to-bottom; CSS: 0deg = bottom-to-top, so shift by 180°.
-    const cssAngle = (angle + 180) % 360;
-    return `background:linear-gradient(${cssAngle}deg, ${bf.gradientColors.join(', ')})`;
   }
   return '';
 }
@@ -622,7 +630,7 @@ body { margin: 0; background: #d9d9d9; font-family: '함초롬돋움', 'HCR Dotu
 .${w} { width: ${pageW}mm; margin: 8mm auto; padding: ${padT}mm ${padR}mm ${padB}mm ${padL}mm; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,0.15); box-sizing: border-box; color: #000; overflow-wrap: break-word; }
 .${w} p { margin: 0; padding: 0; line-height: 1.6; word-break: keep-all; }
 .${w} table { margin: 2mm 0; max-width: 100%; }
-.${w} td { vertical-align: top; }
+.${w} td { vertical-align: top; box-sizing: border-box; }
 .${w} img { max-width: 100%; height: auto; }
 .${w} .hwp-bullet { display: inline-block; }
 .${w} .hwp-pagebreak { display: block; height: 0; margin: 12mm -${padL}mm; border-top: 1px dashed #bbb; }

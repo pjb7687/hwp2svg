@@ -9,6 +9,9 @@
 !cli/
 !cli/*.ts
 
+!test/
+!test/*.mjs
+
 !README.md
 !LICENSE
 !.gitignore
