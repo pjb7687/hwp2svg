@@ -172,12 +172,15 @@ export function parseParaText(data: Uint8Array): {
   allCtrlPositions: number[];
   // Inline ctrl positions (field end): ctrl chars without CTRL_HEADER records.
   inlineCtrlPositions: number[];
+  // TAB positions: tabs that occupy eight WCHARs in the stream (HWP 5.0 table 6).
+  tabPositions: number[];
   textBeforeCtrl: boolean;  // true if any text/tab/lf char appeared before the first 16-byte ctrl char
 } {
   const runs: TextRunInfo[] = [];
   const extendedCtrlPositions: number[] = [];
   const allCtrlPositions: number[] = [];
   const inlineCtrlPositions: number[] = [];
+  const tabPositions: number[] = [];
   let currentText = '';
   let pos = 0;
   let charCount = 0;
@@ -208,7 +211,16 @@ export function parseParaText(data: Uint8Array): {
       if (ch === TAG.CTRL_TAB) {
         if (firstCtrlPos === -1) hasTextBeforeCtrl = true;
         runs.push({ charPrId: 0, text: '\t' });
-        pos += 2;
+        // HWP 5.0 table 6: TAB is an eight-WCHAR inline control.
+        // Its payload contains widths, not printable Unicode characters.
+        // A nonconforming tab is read as one character, as before, so the rest still converts.
+        if (pos + 16 <= data.length && dv.getUint16(pos + 14, true) === TAG.CTRL_TAB) {
+          allCtrlPositions.push(charCount - 1);
+          tabPositions.push(charCount - 1);
+          pos += 16;
+        } else {
+          pos += 2;
+        }
       } else if (ch === TAG.CTRL_LINE_BREAK) {
         if (firstCtrlPos === -1) hasTextBeforeCtrl = true;
         runs.push({ charPrId: 0, text: '\n' });
@@ -251,7 +263,7 @@ export function parseParaText(data: Uint8Array): {
     runs.push({ charPrId: 0, text: currentText });
   }
 
-  return { runs, totalCharCount: charCount, extendedCtrlPositions, allCtrlPositions, inlineCtrlPositions, textBeforeCtrl: hasTextBeforeCtrl };
+  return { runs, totalCharCount: charCount, extendedCtrlPositions, allCtrlPositions, inlineCtrlPositions, tabPositions, textBeforeCtrl: hasTextBeforeCtrl };
 }
 
 function getCharPrIdAt(pos: number, data: Uint8Array, count: number): number {
@@ -268,7 +280,8 @@ function getCharPrIdAt(pos: number, data: Uint8Array, count: number): number {
   return id;
 }
 
-export function applyCharShapes(runs: TextRunInfo[], data: Uint8Array, count: number, ctrlPositions?: number[]): TextRunInfo[] {
+export function applyCharShapes(runs: TextRunInfo[], data: Uint8Array, count: number, ctrlPositions?: number[], tabPositions: number[] = []): TextRunInfo[] {
+  const tabs = new Set(tabPositions);
   const dv = dataView(data);
   const shapes: { pos: number; id: number }[] = [];
   for (let i = 0; i < count && i * 8 + 8 <= data.length; i++) {
@@ -295,12 +308,13 @@ export function applyCharShapes(runs: TextRunInfo[], data: Uint8Array, count: nu
     // Skip ctrl chars at current logical position; each ctrl occupies 8 WCHARs
     while (ctrlIdx < sortedCtrlPositions.length && sortedCtrlPositions[ctrlIdx] === logicalPos) {
       ctrlIdx++;
+      if (tabs.has(logicalPos)) break; // a tab is represented in the text runs
       logicalPos++;
       wcharPos += 8;
     }
     textToStream[ti] = wcharPos;
+    wcharPos += tabs.has(logicalPos) ? 8 : 1;
     logicalPos++;
-    wcharPos++;
   }
 
   const result: TextRunInfo[] = [];
@@ -403,6 +417,7 @@ export function parseParagraph(
   let extendedCtrlPositions: number[] = [];
   let allCtrlPositions: number[] = [];
   let inlineCtrlPositions: number[] = [];
+  let tabPositions: number[] = [];
   let ctrlCharShapeData: Uint8Array | null = null;
   let ctrlCharIdx = 0;
 
@@ -421,12 +436,13 @@ export function parseParagraph(
 
     switch (rec.tagId) {
       case TAG.HWPTAG_PARA_TEXT: {
-        const { runs: rawRuns, totalCharCount: tc, extendedCtrlPositions: ecp, allCtrlPositions: acp, inlineCtrlPositions: icp, textBeforeCtrl: tbc } = parseParaText(rec.data);
+        const { runs: rawRuns, totalCharCount: tc, extendedCtrlPositions: ecp, allCtrlPositions: acp, inlineCtrlPositions: icp, tabPositions: tp, textBeforeCtrl: tbc } = parseParaText(rec.data);
         para.runs = rawRuns;
         totalCharCount = tc;
         extendedCtrlPositions = ecp;
         allCtrlPositions = acp;
         inlineCtrlPositions = icp;
+        tabPositions = tp;
         para.textBeforeCtrl = tbc;
         break;
       }
@@ -440,7 +456,7 @@ export function parseParagraph(
           para.paraBreakCharPrId = getCharPrIdAt(paraBreakWcharPos, rec.data, charShapeCount);
           ctrlCharShapeData = rec.data;
         }
-        para.runs = applyCharShapes(para.runs, rec.data, charShapeCount, allCtrlPositions);
+        para.runs = applyCharShapes(para.runs, rec.data, charShapeCount, allCtrlPositions, tabPositions);
         break;
 
       case TAG.HWPTAG_PARA_LINE_SEG:
