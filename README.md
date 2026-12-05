@@ -30,6 +30,11 @@ hwp2html document.hwp --fragment       # emit body markup only
 hwp2html document.hwp --title "My doc"
 ```
 
+Table captions keep the side the document gives them: a top or bottom caption is
+the table's `<caption data-hwp-caption="top|bottom">` (with `caption-side` and the
+caption gap as padding); a left or right caption sits beside the table in a
+`div.hwp-captioned` flex row.
+
 ### HWP → HWPX
 
 ```bash

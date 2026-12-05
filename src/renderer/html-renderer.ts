@@ -414,7 +414,21 @@ function renderTable(tblEl: Element, caches: Caches, paraAlign?: number): string
   if (pageBreak === 'NONE') tableDecl.push('break-inside:avoid;page-break-inside:avoid');
   const rowStyle = pageBreak === 'TABLE' ? ' style="break-inside:avoid;page-break-inside:avoid"' : '';
 
+  // 캡션 (hp:caption): TOP/BOTTOM become the table's <caption> on that side; LEFT/RIGHT, which a table caption
+  // cannot express, put the caption beside the table in a flex row. The caption keeps the form's side either way.
+  const caption = tableCaption(tblEl, caches);
+  const sideCaption = caption && (caption.side === 'left' || caption.side === 'right') ? caption : null;
+  if (sideCaption) {
+    // The row carries the paragraph alignment, not the table inside it.
+    const i = tableDecl.findIndex((d) => d.startsWith('margin-left'));
+    if (i >= 0) tableDecl.splice(i, 1);
+  }
+
   const parts: string[] = [`<table data-page-break="${escapeHtml(pageBreak.toLowerCase())}" style="${tableDecl.join(';')}">`];
+  if (caption && !sideCaption) {
+    const pad = caption.side === 'top' ? `0 0 ${caption.gapMm.toFixed(2)}mm 0` : `${caption.gapMm.toFixed(2)}mm 0 0 0`;
+    parts.push(`<caption data-hwp-caption="${caption.side}" style="caption-side:${caption.side};padding:${pad};text-align:left">${caption.html}</caption>`);
+  }
 
   // Emit <colgroup> so column widths line up even before any cell text pushes
   // things around. Uses the per-column widths derived above.
@@ -450,7 +464,45 @@ function renderTable(tblEl: Element, caches: Caches, paraAlign?: number): string
     if (headerRows && i === headerRows - 1) parts.push('</thead>');
   });
   parts.push('</tbody></table>');
-  return parts.join('');
+  if (!sideCaption) return parts.join('');
+
+  const table = parts.join('');
+  const justify = paraAlign === 3 ? 'center' : paraAlign === 2 ? 'flex-end' : 'flex-start';
+  const capDecl = [sideCaption.widthMm > 0 ? `flex:0 0 ${sideCaption.widthMm.toFixed(2)}mm` : 'flex:0 1 auto', `align-self:${sideCaption.align}`];
+  const capHtml = `<div class="hwp-caption" style="${capDecl.join(';')}">${sideCaption.html}</div>`;
+  const tableBox = `<div style="flex:0 0 auto">${table}</div>`;
+  return `<div class="hwp-captioned" data-hwp-caption="${sideCaption.side}" style="display:flex;align-items:flex-start;justify-content:${justify};column-gap:${sideCaption.gapMm.toFixed(2)}mm">` +
+    (sideCaption.side === 'left' ? capHtml + tableBox : tableBox + capHtml) + `</div>`;
+}
+
+interface TableCaption {
+  side: 'top' | 'bottom' | 'left' | 'right';
+  html: string;
+  /** Space between the caption and the table (hp:caption gap). */
+  gapMm: number;
+  /** Width of a LEFT/RIGHT caption (hp:caption width); 0 when unset. */
+  widthMm: number;
+  /** Cross-axis alignment of a LEFT/RIGHT caption, from its subList vertAlign. */
+  align: 'flex-start' | 'center' | 'flex-end';
+}
+
+/** The table's own caption (a direct hp:caption child), or null. HWP's default side is BOTTOM. */
+function tableCaption(tblEl: Element, caches: Caches): TableCaption | null {
+  const capEl = findChild(tblEl, 'caption');
+  if (!capEl) return null;
+  const subList = findChild(capEl, 'subList') ?? capEl;
+  const html = renderContainerChildren(subList, caches).filter(Boolean).join('');
+  if (!html) return null;
+  const raw = attr(capEl, 'side', 'BOTTOM').toUpperCase();
+  const side = raw === 'TOP' ? 'top' : raw === 'LEFT' ? 'left' : raw === 'RIGHT' ? 'right' : 'bottom';
+  const va = attr(subList, 'vertAlign', 'TOP').toUpperCase();
+  return {
+    side,
+    html,
+    gapMm: hu2mm(Math.max(0, intAttr(capEl, 'gap', 0))),
+    widthMm: hu2mm(Math.max(0, intAttr(capEl, 'width', 0))),
+    align: va === 'CENTER' ? 'center' : va === 'BOTTOM' ? 'flex-end' : 'flex-start',
+  };
 }
 
 /** Build a colAddr → widthHu map by scanning all rows, exactly like the SVG renderer. */

@@ -48,26 +48,38 @@ export function emptyPara(charPr, vertsize, horzsize = 10000) {
     `<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="${vertsize}" textheight="${vertsize}" baseline="${Math.round(vertsize * 0.85)}" spacing="0" horzpos="0" horzsize="${horzsize}" flags="393216"/></hp:linesegarray></hp:p>`;
 }
 
+/** A paragraph holding `text` in charPr 0. */
+export function textPara(text, horzsize = 10000) {
+  return `<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>${text}</hp:t></hp:run>` +
+    `<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="${horzsize}" flags="393216"/></hp:linesegarray></hp:p>`;
+}
+
 /**
- * Table of `rows` (arrays of cells). Each cell: { bf, w, h, margin = 0, para }.
+ * Table of `rows` (arrays of cells). Each cell: { bf, w, h, margin = 0, para, colSpan = 1, col }.
+ * `caption`: { side, gap, width, text, vertAlign } for an hp:caption.
  * The table sits in a treat-as-char run of the first body paragraph.
  */
-export function tableXml({ rows, tableBf = 1, outMargin = 0 }) {
-  const colCnt = rows[0].length;
+export function tableXml({ rows, tableBf = 1, outMargin = 0, caption, colCnt: cols }) {
+  const colCnt = cols ?? rows[0].reduce((s, c) => s + (c.colSpan ?? 1), 0);
   const width = rows[0].reduce((s, c) => s + c.w, 0);
   const height = rows.reduce((s, r) => s + r[0].h, 0);
-  const trs = rows.map((r, ri) => `<hp:tr>` + r.map((c, ci) => {
+  const trs = rows.map((r, ri) => `<hp:tr>` + r.map((c, i) => {
     const m = c.margin ?? 0;
+    const ci = c.col ?? r.slice(0, i).reduce((s, x) => s + (x.colSpan ?? 1), 0);
     return `<hp:tc name="" header="0" hasMargin="1" protect="0" editable="0" dirty="0" borderFillIDRef="${c.bf}">` +
       `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">` +
       (c.para ?? emptyPara(0, 1000, c.w)) + `</hp:subList>` +
-      `<hp:cellAddr colAddr="${ci}" rowAddr="${ri}"/><hp:cellSpan colSpan="1" rowSpan="1"/>` +
+      `<hp:cellAddr colAddr="${ci}" rowAddr="${ri}"/><hp:cellSpan colSpan="${c.colSpan ?? 1}" rowSpan="1"/>` +
       `<hp:cellSz width="${c.w}" height="${c.h}"/><hp:cellMargin left="${m}" right="${m}" top="${m}" bottom="${m}"/></hp:tc>`;
   }).join('') + `</hp:tr>`).join('');
   return `<hp:tbl id="1" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="${rows.length}" colCnt="${colCnt}" cellSpacing="0" borderFillIDRef="${tableBf}" noAdjust="0">` +
     `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${height}" heightRelTo="ABSOLUTE" protect="0"/>` +
     `<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>` +
-    `<hp:outMargin left="${outMargin}" right="${outMargin}" top="${outMargin}" bottom="${outMargin}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/>` +
+    `<hp:outMargin left="${outMargin}" right="${outMargin}" top="${outMargin}" bottom="${outMargin}"/>` +
+    (caption ? `<hp:caption side="${caption.side}" fullSz="0" width="${caption.width ?? 0}" gap="${caption.gap ?? 850}" lastWidth="${width}">` +
+      `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="${caption.vertAlign ?? 'TOP'}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">` +
+      textPara(caption.text, width) + `</hp:subList></hp:caption>` : '') +
+    `<hp:inMargin left="0" right="0" top="0" bottom="0"/>` +
     trs + `</hp:tbl>`;
 }
 
