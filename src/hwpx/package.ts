@@ -11,6 +11,16 @@ import * as fs from '../fs/idb-fs.js';
 export const HWPX_MIMETYPE = 'application/hwp+zip';
 
 /**
+ * The timestamp every entry is written with, so packaging the same document twice gives the same bytes.
+ *
+ * A ZIP entry's date is not part of what an HWPX means, and stamping the clock into it would make every write
+ * of an unchanged document a different file: a caller that builds the download on demand could not tell one
+ * from the next, and nothing could be cached or compared by its bytes. The DOS epoch the format starts at is
+ * the conventional choice for output meant to be reproducible.
+ */
+const FIXED_DATE = new Date(Date.UTC(1980, 0, 1, 0, 0, 0));
+
+/**
  * The virtual file system of `docId`, packaged as .hwpx bytes.
  *
  * `extra` adds or replaces parts by path, for the parts a package must hold but the converter does not write.
@@ -20,15 +30,15 @@ export async function packageHwpx(docId: string, extra: Record<string, Uint8Arra
   const zip = new JSZip();
   // First, and stored: the reader is meant to find the media type in the archive's own header.
   const mimetype = paths.includes('mimetype') ? await fs.readFile(docId, 'mimetype') : HWPX_MIMETYPE;
-  zip.file('mimetype', mimetype, { compression: 'STORE' });
+  zip.file('mimetype', mimetype, { compression: 'STORE', date: FIXED_DATE });
   for (const path of paths) {
     if (path === 'mimetype') continue;
     if (path in extra) continue;
-    zip.file(path, await fs.readFile(docId, path));
+    zip.file(path, await fs.readFile(docId, path), { date: FIXED_DATE });
   }
   for (const [path, data] of Object.entries(extra)) {
     if (path === 'mimetype') continue;
-    zip.file(path, data);
+    zip.file(path, data, { date: FIXED_DATE });
   }
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

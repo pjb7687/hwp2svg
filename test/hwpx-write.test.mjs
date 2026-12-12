@@ -115,6 +115,27 @@ test('the package is one a reader accepts: mimetype first and stored, every decl
   }
 });
 
+test('packaging the same document twice gives the same bytes', async () => {
+  const html = await (async () => {
+    const doc = await open(sectionXml(mergedGrid(), { height: 3000 }));
+    try {
+      return doc.renderHtml({ full: false });
+    } finally {
+      await doc.close();
+    }
+  })();
+  const once = async () => {
+    const doc = await open(sectionXml(mergedGrid(), { height: 3000 }));
+    try {
+      return (await doc.applyHtml(html.replace('1,000', '2,500'), { lineLayout: 'none' })).bytes;
+    } finally {
+      await doc.close();
+    }
+  };
+  // A caller that builds the download on demand hands over the same file every time.
+  assert.deepEqual(Buffer.from(await once()), Buffer.from(await once()));
+});
+
 test('no part of the original quietly goes missing', async () => {
   const doc = await open(sectionXml(mergedGrid(), { height: 3000 }));
   try {
