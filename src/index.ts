@@ -5,8 +5,51 @@ import { renderToHtml, type HtmlOptions } from './renderer/html-renderer.js';
 export { registerFont, clearFonts } from './renderer/svg-renderer.js';
 export { renderToHtml, type HtmlOptions } from './renderer/html-renderer.js';
 import * as fs from './fs/idb-fs.js';
+import { packageHwpx, hwpxEntries, hwpxPackageFaults } from './hwpx/package.js';
+import { carry, compareBlocks, flatParagraphs, htmlBlocks, htmlRoot, owpmlBlocks, type Carry, type HwpxApplied, type HwpxGap } from './hwpx/html-apply.js';
+import { dropAllLineLayout, pageContentHeight, writeLineLayout, HWPUNIT_PER_PX, type HwpxBlockLines, type HwpxMeasurement } from './hwpx/line-layout.js';
 
 export type { HwpxDom } from './hwpx/loader.js';
+export { HWPX_MIMETYPE, hwpxEntries, hwpxPackageFaults } from './hwpx/package.js';
+export { MEASURE_SCRIPT, HWPUNIT_PER_PX } from './hwpx/line-layout.js';
+export type { HwpxLine, HwpxBlockLines, HwpxMeasurement } from './hwpx/line-layout.js';
+export type { HwpxGap, HwpxApplied } from './hwpx/html-apply.js';
+
+/** How a written document carries its paragraphs' line layout. */
+export type LineLayoutMode =
+  /** Write the measured layout, and none where there is no measurement. The default. */
+  | 'measured'
+  /** Write none at all and let the reader lay every paragraph out. The fallback if 한글 disagrees with ours. */
+  | 'none';
+
+/**
+ * The single place the line layout is turned on and off.
+ *
+ * Writing a measured layout is what makes an edited paragraph wrap where it was shown wrapping, and it is the
+ * default. It is also the riskier of the two: another project measured synthetic line positions moving a
+ * document from 10 pages to 17, and a reader that disagrees with the positions can paginate differently. If
+ * 한글 ever disagrees with ours, set this to 'none' — every paragraph is then laid out by 한글 itself, which is
+ * the remedy the format's own tooling prescribes for a paragraph whose text changed.
+ */
+export const DEFAULT_LINE_LAYOUT: LineLayoutMode = 'measured';
+
+export interface ApplyHtmlOptions {
+  /**
+   * The line layout of the edited HTML, measured by the host with MEASURE_SCRIPT in a browser. Without it no
+   * layout is written and the reader lays the document out.
+   */
+  measurement?: HwpxMeasurement;
+  /** Overrides DEFAULT_LINE_LAYOUT for this document. */
+  lineLayout?: LineLayoutMode;
+}
+
+export interface ApplyHtmlResult {
+  /** The .hwpx bytes. */
+  bytes: Uint8Array;
+  /** Everything the OWPML could not take. Empty means the edit went across whole. */
+  gaps: HwpxGap[];
+  applied: HwpxApplied & { relaid: number };
+}
 
 let docCounter = 0;
 function generateDocId(): string {
@@ -101,6 +144,116 @@ export class HwpxDocument {
         serializer.serializeToString(this.dom.sections[i]));
     }
     this.invalidateCache();
+  }
+
+  /** The document as it stands, packaged as .hwpx bytes (mimetype first and stored). */
+  async toBytes(extra: Record<string, Uint8Array | string> = {}): Promise<Uint8Array> {
+    await this.save();
+    return packageHwpx(this.dom.docId, extra);
+  }
+
+  /**
+   * This document with the edits in `html` carried back into it, as .hwpx bytes.
+   *
+   * `html` is what renderHtml produced for this document, edited. The edit is carried back by structure
+   * (hwpx/html-apply.ts): tables, rows and cells anchor the alignment, and inside a cell paragraphs are matched
+   * by text, so a paragraph may be changed, split, joined or deleted. Line layout comes from
+   * `options.measurement` — a host runs MEASURE_SCRIPT over the same HTML in a browser — because the wrap
+   * cannot be worked out without the real font metrics.
+   *
+   * Everything the OWPML cannot take is in the result's `gaps`, never dropped in silence. The document is
+   * reopened from the bytes before they are returned and checked against the edit; if that disagrees, nothing
+   * is returned at all and the call throws, because a document that quietly lost half its text is worse than
+   * no document.
+   */
+  async applyHtml(html: string, options: ApplyHtmlOptions = {}): Promise<ApplyHtmlResult> {
+    const sections = this.dom.sections;
+    const roots = sections.map((s) => s.documentElement!).filter(Boolean);
+    const before = roots.flatMap(owpmlBlocks);
+    // The blocks read off the OWPML must be the blocks this library's own renderer emits, or the alignment is
+    // reading a different document than the one the edit was made on.
+    const drift = compareBlocks(before, htmlBlocks(htmlRoot(this.renderHtml({ full: false }))));
+    if (drift) throw new Error(`Cannot apply HTML to this document: reading its OWPML disagrees with rendering it (${drift}).`);
+
+    const out: Carry = { gaps: [], applied: { changed: 0, added: 0, removed: 0, tablesRemoved: 0 } };
+    carry(before, htmlBlocks(htmlRoot(html)), 'document', out);
+    const relaid = this.relayout(html, options, out);
+    this.invalidateCache();
+
+    const bytes = await this.toBytes();
+    await this.verify(bytes);
+    return { bytes, gaps: out.gaps, applied: { ...out.applied, relaid } };
+  }
+
+  /** Replace every paragraph's line layout with the measured one. Returns how many paragraphs took one. */
+  private relayout(html: string, options: ApplyHtmlOptions, out: Carry): number {
+    void html;
+    // Cleared first, always: whatever cannot be measured must end with no layout rather than the old one.
+    dropAllLineLayout(this.dom.sections);
+    const mode = options.lineLayout ?? DEFAULT_LINE_LAYOUT;
+    if (mode === 'none') return 0;
+    const measurement = options.measurement;
+    if (!measurement) {
+      out.gaps.push({ kind: 'layout', where: 'document', detail: 'the lines were not measured, so the reader lays the document out itself' });
+      return 0;
+    }
+    // A line's position is counted from the top of its own page and the measurement is one continuous flow, so
+    // the positions only hold while the document is one page long. Writing one that grows past the paper hands
+    // the reader a layout disagreeing with its own pagination, which can move where it breaks pages.
+    const paper = this.dom.sections.length ? pageContentHeight(this.dom.sections[0]) : 0;
+    if (paper > 0 && measurement.contentHeight * HWPUNIT_PER_PX > paper * 1.02) {
+      out.gaps.push({
+        kind: 'layout',
+        where: 'document',
+        detail: 'the document is longer than one page and the lines were measured as one flow, so no line positions were written; the reader lays it out itself'
+      });
+      return 0;
+    }
+    const paragraphs = flatParagraphs(this.dom.sections.map((s) => s.documentElement!).filter(Boolean).flatMap(owpmlBlocks));
+    const key = (text: string) => text.replace(/\s+/g, ' ').trim();
+    const blocks: HwpxBlockLines[] = measurement.blocks;
+    let at = 0;
+    let relaid = 0;
+    for (const block of paragraphs) {
+      if (block.chunkCount > 1) continue;
+      // Both walks are in document order, so a block that is not one of the next few is not there at all.
+      const found = blocks.findIndex((m, i) => i >= at && i < at + 8 && key(m.text) === key(block.text));
+      if (found < 0) continue;
+      at = found + 1;
+      writeLineLayout(block.para, blocks[found]);
+      relaid++;
+    }
+    if (relaid < paragraphs.length)
+      out.gaps.push({
+        kind: 'layout',
+        where: 'document',
+        detail: `${paragraphs.length - relaid} paragraph(s) took no measured line layout; the reader lays those out itself`
+      });
+    return relaid;
+  }
+
+  /**
+   * Reopen the written bytes and check the document that comes back is the document that was built.
+   *
+   * This is the packaging check, not the edit's: it catches a part that went missing, XML that did not survive
+   * being serialised, and a package a reader would refuse. What the edit itself could not carry is a different
+   * matter and is reported in `gaps`, so a deliberate difference from the edited HTML does not fail here while
+   * a silent loss between building the document and writing it does. Either fault throws, and the bytes are
+   * not returned at all: a caller should never be handed a document it would have to inspect itself.
+   */
+  private async verify(bytes: Uint8Array): Promise<void> {
+    const intended = this.dom.sections.map((s) => s.documentElement!).filter(Boolean).flatMap(owpmlBlocks);
+    const entries = await hwpxEntries(bytes);
+    const reopened = await HwpxDocument.fromHwpx(bytes.slice().buffer as ArrayBuffer, `${this.dom.docId}-verify`);
+    try {
+      const faults = hwpxPackageFaults(entries, await fs.readFileAsString(reopened.docId, 'Contents/content.hpf').catch(() => ''));
+      if (faults.length) throw new Error(`The .hwpx this edit produced is not a package a reader accepts: ${faults.join('; ')}.`);
+      const back = reopened.dom.sections.map((s) => s.documentElement!).filter(Boolean).flatMap(owpmlBlocks);
+      const drift = compareBlocks(back, intended);
+      if (drift) throw new Error(`The .hwpx this edit produced does not read back as the document that was written (${drift}).`);
+    } finally {
+      await reopened.close().catch(() => undefined);
+    }
   }
 
   async close(): Promise<void> {

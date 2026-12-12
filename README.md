@@ -57,6 +57,50 @@ await doc.close();
 Both `hwp2svg` and `hwp2html` transparently accept `.hwp` or `.hwpx` — the
 input format is detected by content.
 
+### Editing as HTML, saving as HWPX
+
+`renderHtml()` produces an editable document; `applyHtml()` carries the edits
+back into the original's OWPML and returns `.hwpx` bytes. The edit is matched
+by structure — tables, rows and cells anchor it, and inside a cell paragraphs
+are matched by text — so a paragraph may be changed, split, joined or deleted.
+
+```typescript
+const doc   = await HwpxDocument.open(data.buffer);
+const html  = doc.renderHtml();
+const edited = fillIn(html);
+
+const { bytes, gaps, applied } = await doc.applyHtml(edited, { measurement });
+await fs.writeFile('document.hwpx', bytes);
+```
+
+`gaps` lists everything the OWPML could not take — an image or a table the edit
+added, a row the grid has no place for. It is never empty silently: show it to
+whoever is about to send the document on. The written bytes are reopened and
+checked before they are returned, and `applyHtml` throws rather than hand back
+a document that did not survive being written.
+
+**Line layout.** OWPML caches each paragraph's line breaks, and `textpos` on
+each `<hp:lineseg>` is the character offset its line starts at. Leave that
+cache in place after changing the text and the paragraph draws on its old line
+positions; the wrap cannot be recomputed without the real font metrics. So a
+host measures it: run `MEASURE_SCRIPT` over the same HTML in a browser and pass
+the result as `measurement`.
+
+```typescript
+import { MEASURE_SCRIPT } from 'hwp-to-svg';
+const measurement = await page.evaluate(MEASURE_SCRIPT);   // after document.fonts.ready
+```
+
+Without a `measurement`, or with `{ lineLayout: 'none' }`, no layout is written
+at all and the reader lays every paragraph out itself — which is also the
+remedy for a paragraph whose text changed, and the setting to fall back to if a
+reader ever disagrees with the measured positions. The default is
+`DEFAULT_LINE_LAYOUT` in `src/index.ts`.
+
+A measurement is taken as one continuous flow, while OWPML counts a line's
+position from the top of its own page, so no positions are written for a
+document taller than one page; that is reported in `gaps`.
+
 ## Fonts
 
 The SVG output references fonts by name rather than embedding them. Install the

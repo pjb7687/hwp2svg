@@ -94,9 +94,23 @@ export function sectionXml(inner, { width = 48000, height = 2000 } = {}) {
     `</hs:sec>`;
 }
 
+/**
+ * A complete package, not just the two parts the renderer reads: a reader looks a section up by its
+ * content.hpf item id ("section0"), so a fixture without the manifest is not a package it would open.
+ */
 export async function hwpxZip(header, section) {
   const zip = new JSZip();
-  zip.file('mimetype', 'application/hwp+zip');
+  zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
+  zip.file('version.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="0" buildNumber="1" os="1" xmlVersion="1.4" application="hwp2svg"/>');
+  zip.file('settings.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><ha:HWPApplicationSetting xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app"><ha:CaretPosition listIDRef="0" paraIDRef="0" pos="0"/></ha:HWPApplicationSetting>');
+  zip.file('META-INF/container.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><ocf:container xmlns:ocf="urn:oasis:names:tc:opendocument:xmlns:container"><ocf:rootfiles><ocf:rootfile full-path="Contents/content.hpf" media-type="application/hwpml-package+xml"/></ocf:rootfiles></ocf:container>');
+  zip.file('Contents/content.hpf',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><opf:package xmlns:opf="http://www.idpf.org/2007/opf/" version="" unique-identifier="" id="">' +
+    '<opf:metadata><opf:language>ko</opf:language></opf:metadata>' +
+    '<opf:manifest><opf:item id="header" href="Contents/header.xml" media-type="application/xml"/>' +
+    '<opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>' +
+    '<opf:item id="settings" href="settings.xml" media-type="application/xml"/></opf:manifest>' +
+    '<opf:spine><opf:itemref idref="header" linear="yes"/><opf:itemref idref="section0" linear="yes"/></opf:spine></opf:package>');
   zip.file('Contents/header.xml', header);
   zip.file('Contents/section0.xml', section);
   const buf = await zip.generateAsync({ type: 'uint8array' });
