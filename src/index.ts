@@ -5,12 +5,12 @@ import { renderToHtml, type HtmlOptions } from './renderer/html-renderer.js';
 export { registerFont, clearFonts } from './renderer/svg-renderer.js';
 export { renderToHtml, type HtmlOptions } from './renderer/html-renderer.js';
 import * as fs from './fs/idb-fs.js';
-import { packageHwpx, hwpxEntries, hwpxPackageFaults } from './hwpx/package.js';
+import { packageHwpx, hwpxEntries, hwpxPackageFaults, unregisteredBinData } from './hwpx/package.js';
 import { carry, compareBlocks, flatParagraphs, htmlBlocks, htmlRoot, owpmlBlocks, type Carry, type HwpxApplied, type HwpxGap } from './hwpx/html-apply.js';
 import { dropAllLineLayout, pageContentHeight, writeLineLayout, HWPUNIT_PER_PX, type HwpxBlockLines, type HwpxMeasurement } from './hwpx/line-layout.js';
 
 export type { HwpxDom } from './hwpx/loader.js';
-export { HWPX_MIMETYPE, hwpxEntries, hwpxPackageFaults } from './hwpx/package.js';
+export { HWPX_MIMETYPE, hwpxEntries, hwpxPackageFaults, unregisteredBinData } from './hwpx/package.js';
 export { MEASURE_SCRIPT, HWPUNIT_PER_PX } from './hwpx/line-layout.js';
 export type { HwpxLine, HwpxBlockLines, HwpxMeasurement } from './hwpx/line-layout.js';
 export type { HwpxGap, HwpxApplied } from './hwpx/html-apply.js';
@@ -181,7 +181,7 @@ export class HwpxDocument {
     this.invalidateCache();
 
     const bytes = await this.toBytes();
-    await this.verify(bytes);
+    await this.verify(bytes, out);
     return { bytes, gaps: out.gaps, applied: { ...out.applied, relaid } };
   }
 
@@ -241,13 +241,23 @@ export class HwpxDocument {
    * a silent loss between building the document and writing it does. Either fault throws, and the bytes are
    * not returned at all: a caller should never be handed a document it would have to inspect itself.
    */
-  private async verify(bytes: Uint8Array): Promise<void> {
+  private async verify(bytes: Uint8Array, out: Carry): Promise<void> {
     const intended = this.dom.sections.map((s) => s.documentElement!).filter(Boolean).flatMap(owpmlBlocks);
     const entries = await hwpxEntries(bytes);
     const reopened = await HwpxDocument.fromHwpx(bytes.slice().buffer as ArrayBuffer, `${this.dom.docId}-verify`);
     try {
-      const faults = hwpxPackageFaults(entries, await fs.readFileAsString(reopened.docId, 'Contents/content.hpf').catch(() => ''));
+      const contentHpf = await fs.readFileAsString(reopened.docId, 'Contents/content.hpf').catch(() => '');
+      const faults = hwpxPackageFaults(entries, contentHpf);
       if (faults.length) throw new Error(`The .hwpx this edit produced is not a package a reader accepts: ${faults.join('; ')}.`);
+      // A picture carried but not registered opens as no picture at all; the document still opens, so this is
+      // reported rather than refused.
+      const loose = unregisteredBinData(entries, contentHpf);
+      if (loose.length)
+        out.gaps.push({
+          kind: 'image',
+          where: 'document',
+          detail: `${loose.length} picture(s) of the original are carried as files but named in no Contents/content.hpf item, so a reader may open the document without them`
+        });
       const back = reopened.dom.sections.map((s) => s.documentElement!).filter(Boolean).flatMap(owpmlBlocks);
       const drift = compareBlocks(back, intended);
       if (drift) throw new Error(`The .hwpx this edit produced does not read back as the document that was written (${drift}).`);

@@ -49,6 +49,19 @@ export async function hwpxEntries(data: ArrayBuffer | Uint8Array): Promise<Map<s
   return out;
 }
 
+/**
+ * The embedded pictures a package carries that its manifest does not name.
+ *
+ * 한글 finds an embedded picture through Contents/content.hpf: an <opf:item> for the file, carrying
+ * isEmbeded="1". This library's HWP converter extracts a document's pictures into BinData but writes no such
+ * item, and its own loader finds them by their BIN#### name instead, so the HTML and the SVG show a picture the
+ * .hwpx may well open without. Until the converter registers them, they are at least counted and reported.
+ */
+export function unregisteredBinData(entries: Map<string, number>, contentHpf: string): string[] {
+  const named = new Set([...contentHpf.matchAll(/<opf:item\b[^>]*\bhref="([^"]*)"/g)].map((m) => m[1]));
+  return [...entries.keys()].filter((name) => /^BinData\//.test(name) && !named.has(name));
+}
+
 /** The parts of a package that no HWPX may be without, as a reader looks for them. */
 const REQUIRED = ['mimetype', 'META-INF/container.xml', 'Contents/content.hpf', 'Contents/header.xml', 'Contents/section0.xml'];
 

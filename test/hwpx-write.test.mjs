@@ -292,6 +292,15 @@ test('a document whose written bytes do not read back is refused, not returned',
   }
 });
 
+test("a picture the manifest does not name is reported, since a reader may not find it", async () => {
+  const { unregisteredBinData } = await import('../dist/index.js');
+  const entries = new Map([['BinData/BIN0001.png', 10], ['BinData/BIN0002.png', 10], ['Contents/header.xml', 1]]);
+  const named = '<opf:manifest><opf:item id="BIN0001" href="BinData/BIN0001.png" media-type="image/png" isEmbeded="1"/></opf:manifest>';
+  assert.deepEqual(unregisteredBinData(entries, named), ['BinData/BIN0002.png']);
+  assert.deepEqual(unregisteredBinData(entries, ''), ['BinData/BIN0001.png', 'BinData/BIN0002.png']);
+  assert.deepEqual(unregisteredBinData(new Map([['Contents/header.xml', 1]]), ''), []);
+});
+
 test('a package missing a part a reader insists on is named, part by part', async () => {
   const { hwpxPackageFaults } = await import('../dist/index.js');
   const hpf = '<opf:manifest><opf:item id="header" href="Contents/header.xml"/><opf:item id="section0" href="Contents/section0.xml"/></opf:manifest>';
