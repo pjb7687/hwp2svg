@@ -98,7 +98,7 @@ export function sectionXml(inner, { width = 48000, height = 2000 } = {}) {
  * A complete package, not just the two parts the renderer reads: a reader looks a section up by its
  * content.hpf item id ("section0"), so a fixture without the manifest is not a package it would open.
  */
-export async function hwpxZip(header, section) {
+export async function hwpxZip(header, section, { binData = {}, manifestPictures = true } = {}) {
   const zip = new JSZip();
   zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
   zip.file('version.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="0" buildNumber="1" os="1" xmlVersion="1.4" application="hwp2svg"/>');
@@ -109,19 +109,26 @@ export async function hwpxZip(header, section) {
     '<opf:metadata><opf:language>ko</opf:language></opf:metadata>' +
     '<opf:manifest><opf:item id="header" href="Contents/header.xml" media-type="application/xml"/>' +
     '<opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>' +
-    '<opf:item id="settings" href="settings.xml" media-type="application/xml"/></opf:manifest>' +
+    '<opf:item id="settings" href="settings.xml" media-type="application/xml"/>' +
+    (manifestPictures ? Object.keys(binData).map((name) => {
+      const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+      const media = ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'application/octet-stream';
+      return `<opf:item id="${name.slice(0, name.lastIndexOf('.'))}" href="BinData/${name}" media-type="${media}" isEmbeded="1"/>`;
+    }).join('') : '') +
+    '</opf:manifest>' +
     '<opf:spine><opf:itemref idref="header" linear="yes"/><opf:itemref idref="section0" linear="yes"/></opf:spine></opf:package>');
   zip.file('Contents/header.xml', header);
   zip.file('Contents/section0.xml', section);
+  for (const [name, bytes] of Object.entries(binData)) zip.file(`BinData/${name}`, bytes);
   const buf = await zip.generateAsync({ type: 'uint8array' });
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 
 let n = 0;
 /** Open the package with the built library and return { svg: string[], html: string }. */
-export async function render(header, section) {
+export async function render(header, section, options) {
   const { HwpxDocument } = await import('../dist/index.js');
-  const doc = await HwpxDocument.open(await hwpxZip(header, section), `test-${process.pid}-${n++}`);
+  const doc = await HwpxDocument.open(await hwpxZip(header, section, options), `test-${process.pid}-${n++}`);
   try {
     return { svg: doc.renderAllPages(), html: doc.renderHtml({ full: true, title: 't' }) };
   } finally {

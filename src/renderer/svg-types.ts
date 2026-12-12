@@ -75,7 +75,7 @@ export interface Caches {
   bullets: Map<string, string>;
   /** Embedded images keyed by BinData id → data URI (data:image/xxx;base64,...).
    *  Populated at load time by the HWPX loader. */
-  binData: Map<number, string>;
+  binData: Map<string, string>;
 }
 
 export interface PageDims {

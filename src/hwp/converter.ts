@@ -110,7 +110,8 @@ async function extractBinData(
   docId: string,
   binDataItems: Array<{ type: string; binDataId?: number; extension?: string }>,
   isCompressed: boolean,
-): Promise<void> {
+): Promise<string[]> {
+  const written: string[] = [];
   for (const item of binDataItems) {
     if (item.type === 'embedding' && item.binDataId !== undefined && item.extension) {
       const streamName = `BIN${item.binDataId.toString(16).toUpperCase().padStart(4, '0')}.${item.extension}`;
@@ -133,8 +134,10 @@ async function extractBinData(
         }
       }
       await fs.writeFile(docId, `BinData/${streamName}`, data);
+      written.push(`BinData/${streamName}`);
     }
   }
+  return written;
 }
 
 function looksLikeImage(data: Uint8Array): boolean {
@@ -163,8 +166,12 @@ export async function convertHwpToHwpx(data: ArrayBuffer, docId: string): Promis
   const docInfoBuf = await getStream(cfb, 'DocInfo', isCompressed);
   const docInfo = parseDocInfoData(docInfoBuf);
 
+  // The pictures come out first: both header.xml (when this build lists them) and the manifest have to name
+  // the same files, or a reader opens the document without them.
+  const pictures = await extractBinData(cfb, docId, docInfo.binDataItems, isCompressed);
+
   // Write header.xml
-  const headerXml = generateHeaderXml(docInfo);
+  const headerXml = generateHeaderXml(docInfo, pictures);
   await fs.writeFile(docId, 'Contents/header.xml', headerXml);
 
   // Parse and write each section
@@ -177,7 +184,7 @@ export async function convertHwpToHwpx(data: ArrayBuffer, docId: string): Promis
   }
 
   // Write manifest
-  const contentHpf = generateContentHpf(sectionCount);
+  const contentHpf = generateContentHpf(sectionCount, pictures);
   await fs.writeFile(docId, 'Contents/content.hpf', contentHpf);
 
   // Write version.xml
@@ -192,7 +199,5 @@ export async function convertHwpToHwpx(data: ArrayBuffer, docId: string): Promis
   await fs.writeFile(docId, 'settings.xml', generateSettingsXml());
 
   // Extract embedded binary data
-  await extractBinData(cfb, docId, docInfo.binDataItems, isCompressed);
-
   return sectionCount;
 }

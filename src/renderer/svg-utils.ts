@@ -83,6 +83,30 @@ export function findChild(parent: Element, lName: string): Element | null {
 // ── CJK detection ──
 
 /** Detect if a character is CJK (Korean/Chinese/Japanese). */
+/**
+ * The manifest id of an embedded picture, from the id the HWP DocInfo gave it: BIN0001, which is also the base
+ * name of its BinData file. An XML id cannot begin with a digit, so the decimal id a picture used to be
+ * referred to by could never be one.
+ */
+export function binDataItemId(binDataId: number): string {
+  return `BIN${binDataId.toString(16).toUpperCase().padStart(4, '0')}`;
+}
+
+/**
+ * The data URI of the picture `ref` names, or undefined.
+ *
+ * A reference is a manifest item id (BIN0001, or image1 in a file another tool wrote). Packages this library
+ * produced before 0.6.0 referred to the decimal id instead, so that is tried as well and old documents keep
+ * rendering.
+ */
+export function binDataHref(binData: Map<string, string> | undefined, ref: string): string | undefined {
+  if (!binData || !ref) return undefined;
+  const direct = binData.get(ref);
+  if (direct) return direct;
+  const asNum = parseInt(ref, 10);
+  return Number.isNaN(asNum) ? undefined : binData.get(binDataItemId(asNum));
+}
+
 export function isCJK(ch: string): boolean {
   if (!ch) return false;
   const code = ch.charCodeAt(0);

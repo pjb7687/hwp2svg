@@ -27,11 +27,23 @@ export interface HwpxApplied {
   added: number;
   removed: number;
   tablesRemoved: number;
+  /** Pictures the edit added that were written into the document. */
+  pictures: number;
+}
+
+/** A picture the edited HTML carries, as the HTML described it. */
+export interface HtmlPicture {
+  /** Its `src`, which must be a data: URI: nothing is fetched to build a document. */
+  src: string;
+  /** Its drawn size in HWPUNIT, from the style the HTML gives it, or 0 when it states none. */
+  width: number;
+  height: number;
 }
 
 /** A run of text the HTML renderer emits as one <p>, or one table. Containers nest: section → table → cell. */
 type Block = ParaBlock | TableBlock;
-interface ParaBlock { kind: 'para'; text: string; images: number }
+/** `pictures` is set when the block was read from HTML; the OWPML side has its pictures in the document. */
+interface ParaBlock { kind: 'para'; text: string; images: number; pictures?: HtmlPicture[] }
 interface TableBlock { kind: 'table'; rows: Cell[][]; caption: Block[] | null }
 interface Cell { colSpan: number; rowSpan: number; blocks: Block[] }
 
@@ -131,7 +143,7 @@ function owpmlTable(tbl: Element, para: Element): OwpTableBlock {
   return { kind: 'table', tbl, para, rows, caption: caption?.some(nonEmpty) ? caption : null };
 }
 
-const nonEmpty = (b: Block): boolean => (b.kind === 'para' ? !!b.text.trim() || b.images > 0 : true);
+const nonEmpty = (b: { kind: string; text?: string; images?: number }): boolean => (b.kind === 'para' ? !!b.text?.trim() || (b.images ?? 0) > 0 : true);
 
 // ── Reading the edited HTML ───────────────────────────────────────────────────────────────────────────────────
 
@@ -182,7 +194,29 @@ function htmlTable(table: Element): TableBlock {
 }
 
 function htmlPara(el: Element): ParaBlock {
-  return { kind: 'para', text: htmlText(el), images: el.getElementsByTagName('img').length };
+  const images = Array.from(el.getElementsByTagName('img'));
+  return { kind: 'para', text: htmlText(el), images: images.length, pictures: images.map(htmlPicture) };
+}
+
+/** A length in HWPUNIT from a CSS length, for the units that convert exactly; 0 for any other. */
+export function cssLengthToHwpUnit(value: string): number {
+  const match = /^\s*(-?[\d.]+)\s*(mm|cm|pt|pc|in|px)\s*$/.exec(value);
+  if (!match) return 0;
+  const n = Number(match[1]);
+  if (!Number.isFinite(n)) return 0;
+  // A HWPUNIT is 1/7200 inch; a CSS pixel is 1/96 inch, and the rest are exact fractions of one too.
+  const perUnit: Record<string, number> = { in: 7200, pt: 100, pc: 1200, mm: 7200 / 25.4, cm: 7200 / 2.54, px: 75 };
+  return Math.round(n * perUnit[match[2]]);
+}
+
+function htmlPicture(img: Element): HtmlPicture {
+  const style = img.getAttribute('style') ?? '';
+  const declared = (name: string) => new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*([^;]+)`).exec(style)?.[1] ?? '';
+  return {
+    src: img.getAttribute('src') ?? '',
+    width: cssLengthToHwpUnit(declared('width') || `${img.getAttribute('width') ?? ''}px`),
+    height: cssLengthToHwpUnit(declared('height') || `${img.getAttribute('height') ?? ''}px`)
+  };
 }
 
 /**
@@ -395,6 +429,8 @@ function cloneParagraph(model: Element, text: string): Element {
 export interface Carry {
   gaps: HwpxGap[];
   applied: HwpxApplied;
+  /** Pictures the edit added, to be written into the document once the text is in (hwpx/pictures.ts). */
+  pictures: Array<{ para: Element; where: string; picture: HtmlPicture }>;
 }
 
 /**
@@ -429,7 +465,6 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
         out.gaps.push({ kind: 'paragraph', where, detail: `no paragraph to take the shape of: "${snippet(b.text)}" is not in the .hwpx` });
         continue;
       }
-      if (b.images) out.gaps.push({ kind: 'image', where, detail: `${b.images} image(s) in "${snippet(b.text || '(no text)')}" are not in the .hwpx` });
       pushAdd(model.para, b);
       continue;
     }
@@ -440,8 +475,9 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
       continue;
     }
     if (a.kind !== 'para' || b.kind !== 'para') continue; // align never pairs these; kept for safety.
-    if (b.images > a.images)
-      out.gaps.push({ kind: 'image', where, detail: `${b.images - a.images} image(s) in "${snippet(b.text || '(no text)')}" are not in the .hwpx` });
+    // Pictures the edit put in this paragraph that the original did not have. The original's own are left
+    // alone, so only the surplus is added, newest last.
+    for (const picture of (b.pictures ?? []).slice(a.images)) takePicture(a.para, picture, where, out);
     if (a.text === b.text) continue;
     if (a.chunkCount > 1) {
       out.gaps.push({ kind: 'paragraph', where, detail: `changed text around a table inside one paragraph: "${snippet(b.text)}"` });
@@ -455,8 +491,27 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
     for (const block of blocks) {
       at = cloneParagraph(at, block.text);
       out.applied.added++;
+      for (const picture of block.pictures ?? []) takePicture(at, picture, where, out);
     }
   }
+}
+
+/**
+ * Take a picture the edit added, to be written in later, or say why it cannot be.
+ *
+ * A document is never built by fetching anything, so a picture has to carry its own bytes; and a size has to be
+ * stated, because OWPML draws a picture at the size the document gives it and there is nothing to guess from.
+ */
+function takePicture(para: Element, picture: HtmlPicture, where: string, out: Carry): void {
+  if (!/^data:/i.test(picture.src)) {
+    out.gaps.push({ kind: 'image', where, detail: `an image is linked rather than embedded (${picture.src.slice(0, 60)}), so it is not in the .hwpx` });
+    return;
+  }
+  if (picture.width <= 0 || picture.height <= 0) {
+    out.gaps.push({ kind: 'image', where, detail: 'an image states no size in a unit that converts exactly (mm, pt or px), so it is not in the .hwpx' });
+    return;
+  }
+  out.pictures.push({ para, where, picture });
 }
 
 function carryTable(owp: OwpTableBlock, edited: TableBlock, where: string, out: Carry): void {

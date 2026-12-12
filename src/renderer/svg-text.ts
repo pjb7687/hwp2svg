@@ -6,7 +6,7 @@ import { svgGradation } from './gradient.js';
 import type { Caches, ParaShapeInfo, PageDims, LayoutItem } from './svg-types.js';
 import {
   hu2mm, escapeXml, attr, intAttr, children, find,
-  isCJK, fontForChar, spacingForChar, fontFamilyWithFallback, wrapText, estimateTextWidth,
+  isCJK, fontForChar, spacingForChar, fontFamilyWithFallback, wrapText, estimateTextWidth, binDataHref,
 } from './svg-utils.js';
 import { findDirectTables, renderTableEl, renderTableWithPageBreaks } from './svg-table.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
@@ -400,9 +400,10 @@ export function renderPictures(
     for (const pic of children(run, 'pic')) {
       const w = hu2mm(intAttr(pic, 'width', 0));
       const h = hu2mm(intAttr(pic, 'height', 0));
-      const binId = intAttr(pic, 'binaryItemIDRef', 0);
-      if (w <= 0 || h <= 0 || !binId) continue;
-      const href = caches.binData?.get(binId);
+      // The reference is a manifest item id; native HWPX puts it on the <hc:img> child, not on <hp:pic>.
+      const ref = attr(pic, 'binaryItemIDRef', '') || attr(children(pic, 'img')[0] ?? pic, 'binaryItemIDRef', '');
+      if (w <= 0 || h <= 0 || !ref) continue;
+      const href = binDataHref(caches.binData, ref);
       if (!href) continue;
       const xOff = hu2mm(intAttr(pic, 'xOffset', 0));
       const x = originX + xOff + sumW;

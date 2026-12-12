@@ -12,7 +12,7 @@ import type { HwpxDom } from '../hwpx/loader.js';
 import type { Caches, CharShapeInfo, ParaShapeInfo, BorderFillInfo } from './svg-types.js';
 import {
   hu2mm, attr, intAttr, find, findChild, children, localName,
-  fontFamilyWithFallback, isCJK,
+  fontFamilyWithFallback, isCJK, binDataHref, binDataItemId,
 } from './svg-utils.js';
 import { buildCaches, getPageDims } from './svg-cache.js';
 import { findDirectTables, findDirectCells } from './svg-table.js';
@@ -362,16 +362,9 @@ function renderPicture(picEl: Element, caches: Caches): string {
   }
   if (!ref) return '';
 
-  // The loader keys binData by numeric id parsed from "BINxxxx" filenames.
-  // Modern HWPX uses string ids like "image1". Try numeric first, fall back
-  // to the raw string via a linear match against the map (rare hot path).
-  let href: string | undefined;
-  const asNum = parseInt(ref, 10);
-  if (!isNaN(asNum)) href = caches.binData?.get(asNum);
+  const href = binDataHref(caches.binData, ref);
   if (!href) {
-    // No numeric id match; the loader currently only understands BINxxxx —
-    // if the file used string ids, the image just won't be present. Emit an
-    // empty placeholder so the surrounding text still flows correctly.
+    // The package carries no picture under that id; emit an empty placeholder so the text still flows.
     if (w > 0 && h > 0) {
       return `<span class="hwp-img-missing" style="display:inline-block;width:${w.toFixed(2)}mm;height:${h.toFixed(2)}mm;"></span>`;
     }
@@ -648,7 +641,7 @@ function cellFillStyle(bf: BorderFillInfo | undefined, caches: Caches, wMm = 1, 
   if (bf.gradientColors && bf.gradientColors.length > 0) return cssGradation(gradationOf(bf), wMm, hMm);
   if (bf.fillColor) return `background-color:${bf.fillColor}`;
   if (bf.imageBinDataId) {
-    const href = caches.binData?.get(bf.imageBinDataId);
+    const href = binDataHref(caches.binData, binDataItemId(bf.imageBinDataId));
     if (href) {
       const size = (bf.imageFillMode ?? 'RESIZE') === 'RESIZE' ? 'cover' : 'contain';
       return `background:url(${href}) center/${size} no-repeat`;

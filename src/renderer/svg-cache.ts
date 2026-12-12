@@ -28,7 +28,7 @@ export function parseAlign(el: Element, attrName: string, def: number): number {
 
 // ── Build caches from header DOM ──
 
-export function buildCaches(header: Document, binData?: Map<number, string>): Caches {
+export function buildCaches(header: Document, binData?: Map<string, string>): Caches {
   const root = header.documentElement;
 
   // Build per-language font maps from HWPX native format:

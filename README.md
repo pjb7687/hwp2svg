@@ -73,9 +73,19 @@ const { bytes, gaps, applied } = await doc.applyHtml(edited, { measurement });
 await fs.writeFile('document.hwpx', bytes);
 ```
 
-`gaps` lists everything the OWPML could not take — an image or a table the edit
-added, a row the grid has no place for. It is never empty silently: show it to
-whoever is about to send the document on. The written bytes are reopened and
+`gaps` lists everything the OWPML could not take — a table the edit added, a
+row the grid has no place for, an image that is linked rather than embedded or
+states no exact size. It is never empty silently: show it to whoever is about
+to send the document on.
+
+**Pictures.** An `<img>` with a `data:` URI and an explicit size (`mm`, `pt` or
+`px`) is written in: its bytes go to `BinData/`, an `<opf:item ... isEmbeded="1">`
+naming that file goes into `Contents/content.hpf`, and the `<hp:pic>` in the
+text refers to it by that item's id. A reader needs all three. The extension
+comes from the bytes' own signature, never from what the URI claims. Pictures a
+converted document already carried are registered the same way, so they survive
+a plain `hwp2hwpx` conversion too. `header.xml` lists none of them: see
+`WRITE_BIN_DATA_LIST` in `src/hwp/hwp-xml.ts` for why, and to turn it on. The written bytes are reopened and
 checked before they are returned, and `applyHtml` throws rather than hand back
 a document that did not survive being written.
 

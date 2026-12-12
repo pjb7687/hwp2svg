@@ -6,8 +6,8 @@ export interface HwpxDom {
   header: Document;
   sections: Document[];
   sectionCount: number;
-  /** Embedded picture data: binDataId (from HWP DocInfo BinData order) → data URI. */
-  binData: Map<number, string>;
+  /** Embedded picture data: manifest item id (the BinData file's base name) → data URI. */
+  binData: Map<string, string>;
 }
 
 /** Extract HWPX ZIP archive into IndexedDB FS. */
@@ -48,23 +48,20 @@ export async function loadHwpxDom(docId: string): Promise<HwpxDom> {
     throw new Error('No section files found in HWPX document');
   }
 
-  // Load embedded binary items (pictures) from BinData/BIN*.<ext>. The HWP
-  // converter names each file after the binData id (hex, 4-digit uppercase).
-  // We eager-load and base64-encode so the SVG renderer can synchronously
-  // reference them as data URIs.
-  const binData = new Map<number, string>();
+  // Load embedded pictures from BinData/. A picture is referred to by its manifest item id, which is the
+  // file's own base name (BIN0001 from this library's converter, image1 in a file another tool wrote), so the
+  // name is the key. Eager-loaded and base64-encoded, because the renderers reference them synchronously.
+  const binData = new Map<string, string>();
   const binPaths = await fs.readDir(docId, 'BinData/');
   for (const path of binPaths) {
     const base = path.replace(/^BinData\//, '');
-    const match = /^BIN([0-9A-Fa-f]{1,8})\.([a-zA-Z0-9]+)$/.exec(base);
+    const match = /^(.+)\.([a-zA-Z0-9]+)$/.exec(base);
     if (!match) continue;
-    const id = parseInt(match[1], 16);
-    const ext = match[2].toLowerCase();
-    const mime = MIME_BY_EXT[ext];
+    const mime = MIME_BY_EXT[match[2].toLowerCase()];
     if (!mime) continue;
     const bytes = await fs.readFile(docId, path);
     if (typeof bytes === 'string') continue;
-    binData.set(id, `data:${mime};base64,${bytesToBase64(bytes)}`);
+    binData.set(match[1], `data:${mime};base64,${bytesToBase64(bytes)}`);
   }
 
   return { docId, header, sections, sectionCount: sections.length, binData };

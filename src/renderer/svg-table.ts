@@ -6,7 +6,7 @@ import { svgGradation, gradationOf } from './gradient.js';
 import type { Caches, BorderFillInfo, PageDims, LayoutItem, TableResult } from './svg-types.js';
 import {
   hu2mm, escapeXml, attr, intAttr, find, children, findChild,
-  isCJK, fontForChar, spacingForChar, fontFamilyWithFallback, wrapText, estimateTextWidth,
+  isCJK, fontForChar, spacingForChar, fontFamilyWithFallback, wrapText, estimateTextWidth, binDataHref, binDataItemId,
 } from './svg-utils.js';
 import { collectRuns, letterSpacingAttr, textDecorationAttr, renderPictures } from './svg-text.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
@@ -52,7 +52,7 @@ function cellFillSvg(bf: BorderFillInfo | undefined, x: number, y: number, w: nu
     return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${bf.fillColor}" stroke="none"/>`;
   }
   if (bf.imageBinDataId && caches) {
-    const href = caches.binData.get(bf.imageBinDataId);
+    const href = binDataHref(caches.binData, binDataItemId(bf.imageBinDataId));
     if (href) {
       // HWP fill modes control how the image maps to the cell rect. RESIZE=
       // stretch to fill; CENTER=center at native size; TILE_ALL=repeat. We

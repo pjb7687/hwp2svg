@@ -4,6 +4,7 @@
 
 import type { DocInfoData, PageDefInfo, ParaInfo, TextRunInfo, TableControlInfo, CellInfo, DocHeader, SectionDefInfo, FootnoteShapeInfo, PageBorderFillInfo, ColDefInfo, PageNumInfo, HeaderFooterInfo, FieldBeginControlInfo, FieldEndControlInfo, BorderFillInfo, PicControlInfo, RectControlInfo } from './hwp-types.js';
 import { BORDER_WIDTHS } from './hwp-docinfo.js';
+import { binDataItemId } from '../renderer/svg-utils.js';
 
 // ── XML Namespaces ──
 
@@ -220,7 +221,7 @@ const TAB_LEADER_MAP: Record<number, string> = { 0: 'NONE', 1: 'DOT', 2: 'HYPHEN
 
 // ── DocInfo → header.xml ──
 
-export function generateHeaderXml(info: DocInfoData): string {
+export function generateHeaderXml(info: DocInfoData, pictures: string[] = []): string {
   const lines: string[] = [];
   lines.push(`<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>`);
   lines.push(`<hh:head ${HWPX_NS} version="1.4" secCnt="${info.sectionCount}">`);
@@ -229,6 +230,10 @@ export function generateHeaderXml(info: DocInfoData): string {
   lines.push(`<hh:beginNum page="${info.beginPage}" footnote="${info.beginFootnote}" endnote="${info.beginEndnote}" pic="${info.beginPic}" tbl="${info.beginTbl}" equation="${info.beginEquation}"/>`);
 
   lines.push(`<hh:refList>`);
+
+  // The document's pictures, if this build lists them here at all (WRITE_BIN_DATA_LIST).
+  const binDataList = binDataListXml(pictures);
+  if (binDataList) lines.push(binDataList);
 
   // fontfaces — 7 per-language groups
   const fontCounts = info.fontCounts;
@@ -1001,28 +1006,108 @@ function generateRectXml(rect: RectControlInfo, indent: string): string {
   return lines.join('\n');
 }
 
-/** Emit an <hp:pic> element for an embedded picture. Carries just enough info
- *  (position, size, binData reference) for the SVG renderer to place an
- *  <image href="data:image/..;base64,.."/> at the right spot. */
+/**
+ * Emit an <hp:pic> element for an embedded picture.
+ *
+ * The children are not decoration: a reader refuses a picture with no <hc:img>, crashes on one whose
+ * <hp:renderingInfo> has no matrices, and draws one at nothing by nothing when <hp:imgRect> is missing a
+ * corner. The rectangle starts at (0,0) and goes clockwise, and its corners are in the core namespace, not the
+ * paragraph one. `width`/`height`/`xOffset`/`yOffset` stay on <hp:pic> as well: this library's own SVG
+ * renderer reads them to place the picture inline.
+ */
 function generatePicXml(pic: PicControlInfo, indent: string): string {
+  return picXml(
+    {
+      id: pic.instanceId,
+      binDataId: pic.binDataId,
+      width: pic.ctrlWidth,
+      height: pic.ctrlHeight,
+      xOffset: pic.xOffset,
+      yOffset: pic.yOffset,
+      treatAsChar: pic.treatAsChar,
+      flowWithText: pic.flowWithText,
+      textWrap: TEXT_WRAP_MAP[pic.textWrap] ?? 'TOP_AND_BOTTOM',
+      textFlow: TEXT_FLOW_MAP[pic.textFlow] ?? 'BOTH_SIDES',
+      zOrder: pic.zOrder
+    },
+    indent
+  );
+}
+
+/** What a picture element needs to be written: where its bytes are, how big it is, and how it sits in the text. */
+export interface PicXmlOptions {
+  id: number | string;
+  binDataId: number;
+  width: number;
+  height: number;
+  xOffset?: number;
+  yOffset?: number;
+  treatAsChar?: boolean;
+  flowWithText?: boolean;
+  textWrap?: string;
+  textFlow?: string;
+  zOrder?: number;
+}
+
+export function picXml(pic: PicXmlOptions, indent = ''): string {
+  const w = pic.width;
+  const h = pic.height;
+  const i2 = indent + '  ';
+  const i3 = i2 + '  ';
+  const treatAsChar = pic.treatAsChar === false ? '0' : '1';
+  const flowWithText = pic.flowWithText === false ? '0' : '1';
   const attrs = [
-    `id="${pic.instanceId}"`,
-    `zOrder="${pic.zOrder}"`,
+    `id="${pic.id}"`,
+    `zOrder="${pic.zOrder ?? 0}"`,
     `numberingType="PICTURE"`,
-    `textWrap="${TEXT_WRAP_MAP[pic.textWrap] ?? 'TOP_AND_BOTTOM'}"`,
-    `textFlow="${TEXT_FLOW_MAP[pic.textFlow] ?? 'BOTH_SIDES'}"`,
+    `textWrap="${pic.textWrap ?? 'TOP_AND_BOTTOM'}"`,
+    `textFlow="${pic.textFlow ?? 'BOTH_SIDES'}"`,
     `lock="0"`,
-    // Positional attrs — the renderer treats a pic like a small inline block
-    // occupying (ctrlWidth, ctrlHeight) at the current text position.
-    `width="${pic.ctrlWidth}"`,
-    `height="${pic.ctrlHeight}"`,
-    `xOffset="${pic.xOffset}"`,
-    `yOffset="${pic.yOffset}"`,
-    `binaryItemIDRef="${pic.binDataId}"`,
-    `treatAsChar="${pic.treatAsChar ? '1' : '0'}"`,
-    `flowWithText="${pic.flowWithText ? '1' : '0'}"`,
+    `dropcapstyle="None"`,
+    `href=""`,
+    `groupLevel="0"`,
+    `instid="${pic.id}"`,
+    `reverse="0"`,
+    `width="${w}"`,
+    `height="${h}"`,
+    `xOffset="${pic.xOffset ?? 0}"`,
+    `yOffset="${pic.yOffset ?? 0}"`,
+    `treatAsChar="${treatAsChar}"`,
+    `flowWithText="${flowWithText}"`,
   ];
-  return `${indent}<hp:pic ${attrs.join(' ')}/>`;
+  const identity = 'e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"';
+  const lines: string[] = [];
+  lines.push(`${indent}<hp:pic ${attrs.join(' ')}>`);
+  lines.push(`${i2}<hp:offset x="0" y="0"/>`);
+  lines.push(`${i2}<hp:orgSz width="${w}" height="${h}"/>`);
+  lines.push(`${i2}<hp:curSz width="${w}" height="${h}"/>`);
+  lines.push(`${i2}<hp:flip horizontal="0" vertical="0"/>`);
+  lines.push(`${i2}<hp:rotationInfo angle="0" centerX="${Math.round(w / 2)}" centerY="${Math.round(h / 2)}" rotateimage="1"/>`);
+  lines.push(`${i2}<hp:renderingInfo>`);
+  lines.push(`${i3}<hc:transMatrix ${identity}/>`);
+  lines.push(`${i3}<hc:scaMatrix ${identity}/>`);
+  lines.push(`${i3}<hc:rotMatrix ${identity}/>`);
+  lines.push(`${i2}</hp:renderingInfo>`);
+  lines.push(`${i2}<hp:imgRect>`);
+  lines.push(`${i3}<hc:pt0 x="0" y="0"/>`);
+  lines.push(`${i3}<hc:pt1 x="${w}" y="0"/>`);
+  lines.push(`${i3}<hc:pt2 x="${w}" y="${h}"/>`);
+  lines.push(`${i3}<hc:pt3 x="0" y="${h}"/>`);
+  lines.push(`${i2}</hp:imgRect>`);
+  lines.push(`${i2}<hp:imgClip left="0" top="0" right="${w}" bottom="${h}"/>`);
+  lines.push(`${i2}<hp:inMargin left="0" right="0" top="0" bottom="0"/>`);
+  lines.push(`${i2}<hp:imgDim dimwidth="${w}" dimheight="${h}"/>`);
+  lines.push(`${i2}<hc:img binaryItemIDRef="${binDataItemId(pic.binDataId)}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>`);
+  lines.push(`${i2}<hp:effects/>`);
+  lines.push(`${i2}<hp:sz width="${w}" widthRelTo="ABSOLUTE" height="${h}" heightRelTo="ABSOLUTE" protect="0"/>`);
+  lines.push(
+    `${i2}<hp:pos treatAsChar="${treatAsChar}" affectLSpacing="0" flowWithText="${flowWithText}" allowOverlap="0" ` +
+      `holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>`
+  );
+  lines.push(`${i2}<hp:outMargin left="0" right="0" top="0" bottom="0"/>`);
+  lines.push(`${i2}<hp:shapeComment/>`);
+  lines.push(`${indent}</hp:pic>`);
+  return lines.join('\n');
 }
 
 function generateTableXml(table: TableControlInfo, indent: string): string[] {
@@ -1159,7 +1244,49 @@ export function generateSectionXml(
 
 // ── Manifest / content.hpf ──
 
-export function generateContentHpf(sectionCount: number): string {
+/**
+ * Whether header.xml lists the document's embedded pictures in an <hh:binDataList>.
+ *
+ * Off, and the one place to turn it on. A reader finds a picture through the item in Contents/content.hpf, and
+ * a reader's own saved documents carry no binDataList at all; the element is not even declared in the published
+ * schema, and at least one account says a document carrying one should have it removed. So it is left out. If
+ * 한글 ever turns out to want it, set this to true: the list is written from the same picture paths the manifest
+ * is written from, so the two cannot disagree.
+ */
+export const WRITE_BIN_DATA_LIST = false;
+
+/** The <hh:binDataList> for a document's pictures, or '' while WRITE_BIN_DATA_LIST is off. */
+export function binDataListXml(pictures: string[]): string {
+  if (!WRITE_BIN_DATA_LIST || !pictures.length) return '';
+  const items = pictures.map((path) => {
+    const base = path.replace(/^BinData\//, '');
+    const dot = base.lastIndexOf('.');
+    return `<hh:binItem type="Embedding" BinData="${base}" format="${base.slice(dot + 1).toLowerCase()}"/>`;
+  });
+  return `<hh:binDataList count="${pictures.length}">${items.join('')}</hh:binDataList>`;
+}
+
+/** The media type of an embedded picture, by the extension its BinData file carries. */
+const PICTURE_MEDIA_TYPES: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp',
+  tif: 'image/tiff', tiff: 'image/tiff', svg: 'image/svg+xml', webp: 'image/webp', wmf: 'image/x-wmf', emf: 'image/x-emf'
+};
+
+/**
+ * One manifest item for an embedded picture.
+ *
+ * `isEmbeded` is the format's own spelling, with the one d, and it is not optional: a reader drops the picture
+ * without it. The href is resolved against the package root, never the folder the manifest sits in.
+ */
+export function pictureItem(path: string): string {
+  const base = path.replace(/^BinData\//, '');
+  const dot = base.lastIndexOf('.');
+  const id = dot > 0 ? base.slice(0, dot) : base;
+  const media = PICTURE_MEDIA_TYPES[base.slice(dot + 1).toLowerCase()] ?? 'application/octet-stream';
+  return `<opf:item id="${id}" href="BinData/${base}" media-type="${media}" isEmbeded="1"/>`;
+}
+
+export function generateContentHpf(sectionCount: number, pictures: string[] = []): string {
   const parts: string[] = [];
   parts.push(`<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>`);
   parts.push(`<opf:package ${HWPX_NS} version="" unique-identifier="" id="">`);
@@ -1172,6 +1299,8 @@ export function generateContentHpf(sectionCount: number): string {
     parts.push(`<opf:item id="section${i}" href="Contents/section${i}.xml" media-type="application/xml"/>`);
   }
   parts.push(`<opf:item id="settings" href="settings.xml" media-type="application/xml"/>`);
+  // Every embedded picture the document carries, or a reader opens the document without it.
+  for (const path of pictures) parts.push(pictureItem(path));
   parts.push(`</opf:manifest>`);
   parts.push(`<opf:spine>`);
   parts.push(`<opf:itemref idref="header" linear="yes"/>`);

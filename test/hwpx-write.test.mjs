@@ -56,7 +56,7 @@ test('an unedited document is written back with every word and the whole grid', 
     const html = doc.renderHtml({ full: false });
     const out = await doc.applyHtml(html);
     assert.deepEqual(out.gaps.filter((g) => g.kind !== 'layout'), []);
-    assert.deepEqual({ ...out.applied, relaid: 0 }, { changed: 0, added: 0, removed: 0, tablesRemoved: 0, relaid: 0 });
+    assert.deepEqual({ ...out.applied, relaid: 0 }, { changed: 0, added: 0, removed: 0, tablesRemoved: 0, pictures: 0, relaid: 0 });
     const { HwpxDocument } = await import('../dist/index.js');
     const back = await HwpxDocument.open(out.bytes.slice().buffer, `reopen-${process.pid}-${n++}`);
     try {
@@ -263,14 +263,84 @@ test('a cell emptied of its text keeps a paragraph, so it is still a cell', asyn
   }
 });
 
-test('an image the edit added is reported rather than dropped in silence', async () => {
+/** A 1x1 PNG, as a data URI: the smallest thing an edit can legitimately put in a document. */
+const PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+
+test('a picture the edit added goes into the document, named in the manifest and referred to by that name', async () => {
   const doc = await open(sectionXml(mergedGrid(), { height: 3000 }));
   try {
     const html = doc.renderHtml({ full: false });
-    const out = await doc.applyHtml(html.replace('</span></p>', '</span><img src="data:image/png;base64,iVBORw0KGgo=" alt=""/></p>'), { lineLayout: 'none' });
-    const gap = out.gaps.find((g) => g.kind === 'image');
-    assert.ok(gap, `an added image must be reported: ${JSON.stringify(out.gaps)}`);
-    assert.match(gap.detail, /image\(s\)/);
+    const img = `<img src="${PNG}" style="width:20.00mm;height:10.00mm;vertical-align:middle;" alt=""/>`;
+    const out = await doc.applyHtml(html.replace('</span></p>', `</span>${img}</p>`), { lineLayout: 'none' });
+    assert.deepEqual(out.gaps, [], `the picture should have gone in: ${JSON.stringify(out.gaps)}`);
+    assert.equal(out.applied.pictures, 1);
+    const zip = await JSZip.loadAsync(out.bytes);
+    // All three places a reader needs it: the bytes, the manifest item, the reference in the text.
+    const file = Object.keys(zip.files).find((name) => /^BinData\/BIN[0-9A-F]+\.png$/.test(name));
+    assert.ok(file, `no picture file in the package: ${Object.keys(zip.files)}`);
+    const id = /BIN[0-9A-F]+/.exec(file)[0];
+    const hpf = await zip.file('Contents/content.hpf').async('text');
+    assert.match(hpf, new RegExp(`<opf:item id="${id}" href="${file}" media-type="image/png" isEmbeded="1"/>`));
+    const section = await zip.file('Contents/section0.xml').async('text');
+    assert.match(section, new RegExp(`<hc:img binaryItemIDRef="${id}"`));
+    // And the pieces a reader refuses or crashes without.
+    const pic = section.slice(section.indexOf('<hp:pic '), section.indexOf('</hp:pic>'));
+    for (const part of ['<hp:renderingInfo>', '<hc:transMatrix ', '<hc:scaMatrix ', '<hc:rotMatrix ', '<hp:imgRect>', '<hp:sz ', '<hp:pos ', '<hp:shapeComment'])
+      assert.ok(pic.includes(part), `hp:pic without ${part}`);
+    // The rectangle starts at the origin and goes clockwise, in the core namespace.
+    assert.match(pic, /<hc:pt0 x="0" y="0"\/>\s*<hc:pt1 x="(\d+)" y="0"\/>\s*<hc:pt2 x="\1" y="(\d+)"\/>\s*<hc:pt3 x="0" y="\2"\/>/);
+    // 20mm by 10mm, in HWPUNIT.
+    assert.match(pic, /<hp:sz width="5669" widthRelTo="ABSOLUTE" height="2835"/);
+    // The object sits in a run of its own with an empty hp:t after it, as a saved document writes it.
+    assert.match(section, /<hp:pic [\s\S]*?<\/hp:pic>\s*<hp:t\/>\s*<\/hp:run>/);
+  } finally {
+    await doc.close();
+  }
+});
+
+test('a picture the edit added is there when the document is opened again', async () => {
+  const { HwpxDocument } = await import('../dist/index.js');
+  const doc = await open(sectionXml(mergedGrid(), { height: 3000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const img = `<img src="${PNG}" style="width:20.00mm;height:10.00mm;vertical-align:middle;" alt=""/>`;
+    const out = await doc.applyHtml(html.replace('</span></p>', `</span>${img}</p>`), { lineLayout: 'none' });
+    const back = await HwpxDocument.open(out.bytes.slice().buffer, `reopen-${process.pid}-${n++}`);
+    try {
+      // The renderer finds it through the reference, and draws it at the size the document gives it.
+      const rendered = back.renderHtml({ full: false });
+      assert.match(rendered, /<img src="data:image\/png;base64,[^"]+" alt="" style="width:20\.00mm;height:10\.00mm/);
+      assert.ok(!rendered.includes('hwp-img-missing'), 'the picture was not found by its reference');
+    } finally {
+      await back.close();
+    }
+  } finally {
+    await doc.close();
+  }
+});
+
+test('an image that is linked, sized in no exact unit, or not a picture at all is reported', async () => {
+  const doc = await open(sectionXml(mergedGrid(), { height: 3000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const cases = [
+      ['<img src="https://example.invalid/a.png" style="width:20mm;height:10mm"/>', /linked rather than embedded/],
+      [`<img src="${PNG}" style="width:50%;height:10mm"/>`, /no size in a unit that converts exactly/],
+      ['<img src="data:image/png;base64,bm90YW5pbWFnZQ==" style="width:20mm;height:10mm"/>', /could not be read as a picture/]
+    ];
+    for (const [img, expected] of cases) {
+      const one = await open(sectionXml(mergedGrid(), { height: 3000 }));
+      try {
+        const out = await one.applyHtml(html.replace('</span></p>', `</span>${img}</p>`), { lineLayout: 'none' });
+        const gap = out.gaps.find((g) => g.kind === 'image');
+        assert.ok(gap, `must be reported: ${img.slice(0, 40)} → ${JSON.stringify(out.gaps)}`);
+        assert.match(gap.detail, expected);
+        assert.equal(out.applied.pictures, 0);
+      } finally {
+        await one.close();
+      }
+    }
   } finally {
     await doc.close();
   }
@@ -326,6 +396,51 @@ test("a picture the manifest does not name is reported, since a reader may not f
   assert.deepEqual(unregisteredBinData(entries, named), ['BinData/BIN0002.png']);
   assert.deepEqual(unregisteredBinData(entries, ''), ['BinData/BIN0001.png', 'BinData/BIN0002.png']);
   assert.deepEqual(unregisteredBinData(new Map([['Contents/header.xml', 1]]), ''), []);
+});
+
+test("a converted document's own pictures are named in its manifest, with no edit involved", async () => {
+  const { generateContentHpf, pictureItem, binDataListXml, WRITE_BIN_DATA_LIST } = await import('../dist/hwp/hwp-xml.js');
+  // This is the path a plain HWP → HWPX conversion takes: the pictures the converter extracted are named in
+  // the manifest, so a reader finds them without the document having been edited at all.
+  const hpf = generateContentHpf(1, ['BinData/BIN0001.png', 'BinData/BIN0002.jpg']);
+  assert.match(hpf, /<opf:item id="BIN0001" href="BinData\/BIN0001.png" media-type="image\/png" isEmbeded="1"\/>/);
+  assert.match(hpf, /<opf:item id="BIN0002" href="BinData\/BIN0002.jpg" media-type="image\/jpeg" isEmbeded="1"\/>/);
+  // isEmbeded, with the one d: the format's own spelling, and a reader drops the picture without it.
+  assert.equal((hpf.match(/isEmbeded="1"/g) ?? []).length, 2);
+  assert.ok(!hpf.includes('isEmbedded'));
+  // The href is relative to the package root, never to the folder the manifest sits in.
+  assert.ok(!/href="\.\.|href="\//.test(hpf));
+  assert.equal(pictureItem('BinData/BIN000A.gif'), '<opf:item id="BIN000A" href="BinData/BIN000A.gif" media-type="image/gif" isEmbeded="1"/>');
+
+  // header.xml does not list them: a reader does not use that list and its own files carry none.
+  assert.equal(WRITE_BIN_DATA_LIST, false);
+  assert.equal(binDataListXml(['BinData/BIN0001.png']), '');
+});
+
+test('a picture reference resolves by its item id, and still by the decimal older packages used', async () => {
+  const { binDataHref, binDataItemId } = await import('../dist/renderer/svg-utils.js');
+  assert.equal(binDataItemId(1), 'BIN0001');
+  assert.equal(binDataItemId(26), 'BIN001A');
+  const binData = new Map([['BIN0001', 'data:image/png;base64,AAA'], ['image1', 'data:image/png;base64,BBB']]);
+  assert.equal(binDataHref(binData, 'BIN0001'), 'data:image/png;base64,AAA');
+  // What this library wrote before 0.6.0: the decimal id on hp:pic itself.
+  assert.equal(binDataHref(binData, '1'), 'data:image/png;base64,AAA');
+  // What another tool writes.
+  assert.equal(binDataHref(binData, 'image1'), 'data:image/png;base64,BBB');
+  assert.equal(binDataHref(binData, 'nope'), undefined);
+  assert.equal(binDataHref(undefined, 'BIN0001'), undefined);
+});
+
+test('a package written before 0.6.0 still renders its pictures', async () => {
+  const { render } = await import('./hwpx-fixture.mjs');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
+  // The old shape: the decimal id as an attribute on hp:pic itself, no hc:img child, nothing in the manifest.
+  const pic = '<hp:pic id="1" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0"' +
+    ' width="5669" height="2835" xOffset="0" yOffset="0" binaryItemIDRef="1" treatAsChar="1" flowWithText="1"/>';
+  const section = sectionXml(pic, { height: 3000 });
+  const { html } = await render(header(), section, { binData: { 'BIN0001.png': png }, manifestPictures: false });
+  assert.match(html, /<img src="data:image\/png;base64,[^"]+" alt="" style="width:20\.00mm;height:10\.00mm/);
+  assert.ok(!html.includes('hwp-img-missing'), 'the old-style reference stopped resolving');
 });
 
 test('a package missing a part a reader insists on is named, part by part', async () => {
