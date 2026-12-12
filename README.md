@@ -111,6 +111,42 @@ A measurement is taken as one continuous flow, while OWPML counts a line's
 position from the top of its own page, so no positions are written for a
 document taller than one page; that is reported in `gaps`.
 
+### What HTML can be written back
+
+`checkHtml` returns everything in a document that `applyHtml` cannot carry, each
+with where it is, what it is, why it cannot be carried and what to write instead.
+`normalizeHtml` applies the corrections that cannot change what the document
+says. An editor can refuse a change the check reports rather than discover it at
+save time.
+
+```typescript
+import { checkHtml, normalizeHtml } from 'hwp-to-svg';
+const violations = checkHtml(edited);   // [] when all of it can be written back
+```
+
+The rules are derived from what the writer reads, which is narrow: the block
+structure, each paragraph's text, its line breaks and its pictures. Fonts,
+sizes, colours, alignment, line spacing, borders and cell widths all come from
+the original document's own OWPML and never from the HTML, so there is no rule
+about them — changing them in the HTML cannot reach the `.hwpx` either way. What
+is refused:
+
+- a block element inside a paragraph, or a table inside one: one paragraph of
+  the document is one paragraph element
+- an element with nothing a document can hold (`<svg>`, `<canvas>`, `<iframe>`,
+  form controls)
+- `display:flex|grid`, `position:absolute|fixed|sticky`, `float`, `transform`,
+  `column-count`: a document lays blocks out one after another
+- a picture that is linked rather than embedded, or sized in a unit that does
+  not convert exactly
+- markup that cannot be parsed
+
+`renderHtml`'s own output passes the check, which is how the rules are kept
+honest: a rule the renderer breaks is a rule that describes a preference rather
+than the format. Two cases prove the point and are not flagged — the flex row a
+side caption sits in (`hp:caption` keeps the table's side) and a cell's
+background image (`hc:imgBrush`).
+
 ## Fonts
 
 The SVG output references fonts by name rather than embedding them. Install the

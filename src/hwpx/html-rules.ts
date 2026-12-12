@@ -1,0 +1,229 @@
+import { cssLengthToHwpUnit } from './html-apply.js';
+
+// The shape of HTML that can be written back out as HWPX.
+//
+// renderToHtml produces the document and html-apply.ts reads it back, so the rules live here, between them,
+// rather than in whatever edits the HTML in the middle. They are not a style guide: every rule below is
+// something hwpx/html-apply.ts demonstrably cannot carry, taken from what that writer actually reads.
+//
+// What the writer reads from the HTML is narrow: the block structure (which paragraphs, which tables, which
+// rows and cells), each paragraph's text, its line breaks, and its pictures. Everything else — fonts, sizes,
+// colours, alignment, line spacing, borders, cell widths — it takes from the original document's own OWPML and
+// never from the HTML. That is why there is no rule here about colours or units of length in general: changing
+// them in the HTML cannot reach the .hwpx either way, so a rule about them would be invented, not derived.
+//
+// Two things the renderer itself emits look like layout CSS and are not flagged, because they do have an OWPML
+// counterpart: the flex row a LEFT or RIGHT table caption sits in (hp:caption keeps its side), and the
+// background image of a cell fill (hc:imgBrush). The library's own output passes this check, which is the only
+// way to know the rules describe the format rather than a preference.
+
+/** Something in the HTML that cannot be written back, and what to do instead. */
+export interface HtmlViolation {
+  /** Where it is: the block path, and enough of the text to find it by. */
+  where: string;
+  /** What was found. */
+  what: string;
+  /** Why it cannot be carried into the document. */
+  why: string;
+  /** What to write instead. */
+  instead: string;
+}
+
+/** Elements whose content the writer cannot read at all: there is no text in them for it to carry. */
+const OPAQUE = new Set(['svg', 'canvas', 'iframe', 'video', 'audio', 'object', 'embed', 'input', 'select', 'textarea', 'button', 'map']);
+/** Elements that are a paragraph of the document. */
+const PARAGRAPH = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'dt', 'dd', 'figcaption', 'pre', 'blockquote']);
+/** Elements that are a block of their own, so none of them may sit inside a paragraph. */
+const BLOCK = new Set([...PARAGRAPH, 'table', 'div', 'section', 'article', 'main', 'figure', 'ul', 'ol', 'dl', 'header', 'footer', 'nav', 'aside', 'hr']);
+/** Never read, and never a fault. */
+const IGNORED = new Set(['style', 'script', 'link', 'meta', 'title', 'head', 'colgroup', 'col', 'base']);
+
+/** Layout the document model has no way to express, so what it would do is not what the preview shows. */
+const UNCARRIED_LAYOUT: Array<{ property: string; values?: RegExp; why: string; instead: string }> = [
+	{
+		property: 'display',
+		values: /^(inline-)?(flex|grid)$/,
+		why: 'a document lays blocks out one after another; it has no row or grid of its own',
+		instead: 'put the blocks in the order they should read, or use a table when the layout is a grid'
+	},
+	{
+		property: 'position',
+		values: /^(absolute|fixed|sticky)$/,
+		why: 'a document positions a block in the text flow, not against the page',
+		instead: 'leave the block in the flow; a picture that must sit apart belongs in its own paragraph'
+	},
+	{ property: 'float', values: /^(left|right)$/, why: 'text cannot be made to wrap beside a floated block', instead: 'put the block in its own paragraph' },
+	{ property: 'transform', why: 'a document cannot rotate or scale a block', instead: 'write the content the way it should appear' },
+	{ property: 'column-count', why: 'columns are a property of a whole section, not of one block', instead: 'write the content as one column' },
+	{ property: 'columns', why: 'columns are a property of a whole section, not of one block', instead: 'write the content as one column' }
+];
+
+/** The renderer's own flex row for a side caption, which hp:caption carries. */
+const hasClass = (el: Element, name: string) => (el.getAttribute('class') ?? '').split(/\s+/).includes(name);
+
+function declaration(el: Element, property: string): string {
+  const style = el.getAttribute('style') ?? '';
+  const match = new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'i').exec(style);
+  return (match?.[1] ?? '').trim().toLowerCase();
+}
+
+const tag = (el: Element) => el.tagName.toLowerCase();
+const snippet = (el: Element) => (el.textContent ?? '').replace(/[\s​]+/g, ' ').trim().slice(0, 40);
+
+/**
+ * Everything in `root` that cannot be written back out, in document order.
+ *
+ * `root` is a document's `<article>`, its `<body>`, or any element: a caller checking only what an edit added
+ * passes that part. An empty list means the writer can carry all of it.
+ */
+export function checkHtmlElement(root: Element): HtmlViolation[] {
+  const out: HtmlViolation[] = [];
+  const walk = (el: Element, path: string, insideParagraph: boolean) => {
+    const name = tag(el);
+    if (IGNORED.has(name)) return;
+
+    if (OPAQUE.has(name)) {
+      out.push({
+        where: path,
+        what: `<${name}>`,
+        why: 'a document carries text, tables and pictures; there is nothing in this element it can hold',
+        instead: name === 'svg' || name === 'canvas' ? 'write the picture as an <img> with a data: URI' : 'write the content as text, a table, or a picture'
+      });
+      return;
+    }
+
+    if (insideParagraph && BLOCK.has(name)) {
+      out.push({
+        where: path,
+        what: `<${name}> inside a paragraph`,
+        why: 'one paragraph of the document is one paragraph element; a block inside one has nowhere to go',
+        instead: name === 'table' ? 'put the table between paragraphs, not inside one' : 'close the paragraph and write the next one after it'
+      });
+    }
+
+    // Layout with no counterpart in the document model. The renderer's own side-caption row is the exception:
+    // it is a flex row here and an hp:caption on the table's own side there.
+    if (!hasClass(el, 'hwp-captioned'))
+      for (const rule of UNCARRIED_LAYOUT) {
+        const value = declaration(el, rule.property);
+        if (!value) continue;
+        if (rule.values && !rule.values.test(value)) continue;
+        out.push({ where: path, what: `${rule.property}: ${value} on <${name}>`, why: rule.why, instead: rule.instead });
+      }
+
+    if (name === 'img') out.push(...checkImage(el, path));
+
+    const isParagraph = PARAGRAPH.has(name);
+    let index = 0;
+    for (const child of Array.from(el.children)) {
+      const childName = tag(child);
+      const childPath = BLOCK.has(childName) || childName === 'tr' || childName === 'td' || childName === 'th' ? `${path} > ${childName}${BLOCK.has(childName) ? ` ${++index}` : ''}` : path;
+      walk(child, childPath, insideParagraph || isParagraph);
+    }
+    // A paragraph names the text it holds, so anything found in it can be found in the document too.
+    if (isParagraph) {
+      const text = snippet(el);
+      if (text) for (const violation of out) if (violation.where.startsWith(path) && !violation.where.includes('"')) violation.where = violation.where.replace(path, `${path} ("${text}")`);
+    }
+  };
+  walk(root, 'document', false);
+  return out;
+}
+
+/** What the writer needs of a picture: its own bytes, and a size it can convert exactly. */
+function checkImage(el: Element, path: string): HtmlViolation[] {
+  const out: HtmlViolation[] = [];
+  const src = el.getAttribute('src') ?? '';
+  if (!/^data:/i.test(src))
+    out.push({
+      where: path,
+      what: `an image from ${src ? src.slice(0, 50) : 'no source'}`,
+      why: 'a document carries a picture inside itself; nothing is fetched while it is written',
+      instead: 'embed the picture as a data: URI'
+    });
+  const width = declaration(el, 'width') || `${el.getAttribute('width') ?? ''}px`;
+  const height = declaration(el, 'height') || `${el.getAttribute('height') ?? ''}px`;
+  for (const [side, value] of [
+    ['width', width],
+    ['height', height]
+  ] as const)
+    if (cssLengthToHwpUnit(value) <= 0)
+      out.push({
+        where: path,
+        what: value.trim() && value.trim() !== 'px' ? `an image ${side} of ${value.trim()}` : `an image with no ${side}`,
+        why: 'a document draws a picture at the size it is given, and that size has to convert exactly',
+        instead: `give the ${side} in mm, pt or px`
+      });
+  return out;
+}
+
+/**
+ * Everything in an HTML document that cannot be written back out.
+ *
+ * HTML that cannot be parsed is itself the first violation rather than an exception: a caller refusing an edit
+ * on this list should be told what is wrong with the markup, not handed something to catch.
+ */
+export function checkHtml(html: string): HtmlViolation[] {
+  let root: Element;
+  try {
+    root = htmlDocumentRoot(html);
+  } catch (error) {
+    return [
+      {
+        where: 'document',
+        what: `markup that cannot be parsed (${error instanceof Error ? error.message.slice(0, 120) : 'unknown'})`,
+        why: 'the document has to be read before anything in it can be written out',
+        instead: 'close every element that needs closing, and leave a void element (<br>, <img>) unclosed'
+      }
+    ];
+  }
+  return checkHtmlElement(root);
+}
+
+function htmlDocumentRoot(html: string): Element {
+  const Parser = (globalThis as unknown as { DOMParser: typeof DOMParser }).DOMParser;
+  const wrapped = html.includes('<body') || html.includes('<article') ? html : `<body>${html}</body>`;
+  const doc = new Parser().parseFromString(wrapped, 'text/html');
+  const root = doc.getElementsByTagName('article')[0] ?? doc.getElementsByTagName('body')[0] ?? doc.documentElement;
+  if (!root) throw new Error('no document element');
+  return root;
+}
+
+/**
+ * The mechanical corrections, applied to the HTML text.
+ *
+ * Only what cannot change the document's meaning is done here. An image sized by its `width`/`height`
+ * attributes gets that size as a style instead, in millimetres, which is where the writer looks; a wrapper with
+ * no attributes of its own and nothing but blocks inside it is removed, which is what the writer does with it
+ * anyway. Everything else in `checkHtml` is left to be reported: a percentage width, a flex row or a linked
+ * image cannot be corrected without deciding what was meant, and guessing that is worse than saying so.
+ */
+export function normalizeHtml(html: string): { html: string; changed: number } {
+  let changed = 0;
+  // An image's size, from its attributes into its style, in a unit the writer converts exactly.
+  let out = html.replace(/<img\b([^>]*)>/gi, (whole, attrs: string) => {
+    if (/\bstyle\s*=/.test(attrs)) return whole;
+    const px = (name: string) => {
+      const value = new RegExp(`\\b${name}\\s*=\\s*"?(\\d+(?:\\.\\d+)?)"?`).exec(attrs)?.[1];
+      return value ? Number(value) : 0;
+    };
+    const w = px('width');
+    const h = px('height');
+    if (!w || !h) return whole;
+    changed++;
+    const mm = (value: number) => ((value * 75 * 25.4) / 7200).toFixed(2);
+    return `<img${attrs} style="width:${mm(w)}mm;height:${mm(h)}mm">`;
+  });
+  // A wrapper that says nothing: <div> or <span> with no attributes, holding only blocks.
+  const wrapper = /<(div|span)>\s*((?:<(?:p|table|div|ul|ol|h[1-6])\b[\s\S]*?)?)<\/\1>/gi;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out.replace(wrapper, (whole, _name: string, inner: string) => {
+      if (!inner.trim()) return whole;
+      changed++;
+      return inner;
+    });
+    if (next === out) break;
+    out = next;
+  }
+  return { html: out, changed };
+}
