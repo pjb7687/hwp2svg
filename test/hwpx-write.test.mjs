@@ -103,6 +103,9 @@ test('the package is one a reader accepts: mimetype first and stored, every decl
     assert.equal(await zip.file('mimetype').async('text'), 'application/hwp+zip');
     for (const part of ['version.xml', 'settings.xml', 'META-INF/container.xml', 'Contents/content.hpf', 'Contents/header.xml', 'Contents/section0.xml'])
       assert.ok(names.includes(part), `missing ${part}`);
+    // container.xml declares a text preview as a root file, so the package holds one.
+    assert.ok(names.includes('Preview/PrvText.txt'));
+    assert.match(await zip.file('Preview/PrvText.txt').async('text'), /구분/);
     // Written with no compression, as the format asks: the stored bytes are the bytes.
     const raw = Buffer.from(out.bytes);
     const local = raw.indexOf(Buffer.from('mimetype', 'latin1'));
@@ -117,8 +120,11 @@ test('no part of the original quietly goes missing', async () => {
   try {
     const source = await entryNames(await hwpxZip(header(), sectionXml(mergedGrid(), { height: 3000 })));
     const out = await doc.applyHtml(doc.renderHtml({ full: false }));
-    // Names, not how many: a part replaced by another keeps the count the same.
-    assert.deepEqual(new Set(await entryNames(out.bytes)), new Set(source));
+    // Names, not how many: a part replaced by another keeps the count the same. The written package adds the
+    // text preview container.xml declares, and drops nothing.
+    const written = new Set(await entryNames(out.bytes));
+    for (const name of source) assert.ok(written.has(name), `the written package dropped ${name}`);
+    assert.deepEqual([...written].filter((name) => !source.includes(name)), ['Preview/PrvText.txt']);
   } finally {
     await doc.close();
   }

@@ -180,9 +180,19 @@ export class HwpxDocument {
     const relaid = this.relayout(html, options, out);
     this.invalidateCache();
 
-    const bytes = await this.toBytes();
+    // META-INF/container.xml declares a text preview as a root file, and the converter writes none, so the
+    // package would name a part it does not hold. The document's own text stands in for it.
+    const bytes = await this.toBytes({ 'Preview/PrvText.txt': this.plainText().slice(0, 4000) });
     await this.verify(bytes, out);
     return { bytes, gaps: out.gaps, applied: { ...out.applied, relaid } };
+  }
+
+  /** The document's text, paragraph by paragraph: what a reader shows as the package's text preview. */
+  private plainText(): string {
+    const roots = this.dom.sections.map((s) => s.documentElement!).filter(Boolean);
+    return flatParagraphs(roots.flatMap(owpmlBlocks))
+      .map((b) => b.text)
+      .join('\n');
   }
 
   /** Replace every paragraph's line layout with the measured one. Returns how many paragraphs took one. */
