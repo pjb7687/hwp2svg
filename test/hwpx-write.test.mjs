@@ -56,7 +56,7 @@ test('an unedited document is written back with every word and the whole grid', 
     const html = doc.renderHtml({ full: false });
     const out = await doc.applyHtml(html);
     assert.deepEqual(out.gaps.filter((g) => g.kind !== 'layout'), []);
-    assert.deepEqual({ ...out.applied, relaid: 0 }, { changed: 0, added: 0, removed: 0, tablesRemoved: 0, tablesAdded: 0, cellsResized: 0, pageBreaks: 0, rowsAdded: 0, rowsRemoved: 0, pictures: 0, formatted: 0, relaid: 0 });
+    assert.deepEqual({ ...out.applied, relaid: 0 }, { changed: 0, added: 0, removed: 0, tablesRemoved: 0, tablesAdded: 0, cellsResized: 0, pageBreaks: 0, tablesReleased: 0, rowsAdded: 0, rowsRemoved: 0, pictures: 0, formatted: 0, relaid: 0 });
     const { HwpxDocument } = await import('../dist/index.js');
     const back = await HwpxDocument.open(out.bytes.slice().buffer, `reopen-${process.pid}-${n++}`);
     try {

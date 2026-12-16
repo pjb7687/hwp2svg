@@ -86,6 +86,11 @@ export interface HwpxMeasurement {
   contentHeight: number;
   /** Every <img> of the document's root, in document order, at the size the browser drew it. */
   images?: Array<{ width: number; height: number }>;
+  /**
+   * Every table of the document's own flow (not one inside a cell), in document order: where it starts, from the
+   * top of the page's content box as one continuous flow, and how tall it is. Lengths are CSS pixels.
+   */
+  tables?: Array<{ top: number; height: number }>;
 }
 
 // How the edited HTML is read into blocks. html-apply.ts walks the HTML with these and MEASURE_SCRIPT walks the
@@ -298,7 +303,11 @@ const walk = (container) => {
   }
   return n;
 };
+const tables = [];
+let depth = 0;
 const table = (el) => {
+  if (!depth) { const r = el.getBoundingClientRect(); tables.push({ top: r.top - flowTop, height: r.height }); }
+  depth++;
   const caption = Array.from(el.children).find((c) => c.tagName === 'CAPTION');
   if (caption && !walk(caption) && textOf(caption).trim()) measure(caption);
   const rows = (parent) => {
@@ -308,8 +317,10 @@ const table = (el) => {
     }
   };
   rows(el);
+  depth--;
 };
+const flowTop = contentBox(root).top;
 walk(root);
 const images = Array.from(root.getElementsByTagName('img')).map((img) => { const r = img.getBoundingClientRect(); return { width: r.width, height: r.height }; });
-return { blocks: out, contentHeight: Math.max(contentHeight, 0), images };
+return { blocks: out, contentHeight: Math.max(contentHeight, 0), images, tables };
 })()`;

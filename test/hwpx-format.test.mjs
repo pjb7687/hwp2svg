@@ -407,3 +407,107 @@ test('text beside a table in one paragraph is changed in its own runs', async ()
     await doc.close();
   }
 });
+
+// ── Tables too long for their page ──
+
+/** A paragraph holding only `table`, laid out as a character, in paragraph shape `paraPr`. */
+const tablePara = (table, paraPr = 0) =>
+  `<hp:p id="0" paraPrIDRef="${paraPr}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">${table}<hp:t/></hp:run>` +
+  `<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="9000" textheight="9000" baseline="7650" spacing="0" horzpos="0" horzsize="40000" flags="393216"/></hp:linesegarray></hp:p>`;
+const rowsTable = (n, pageBreak = 'CELL') =>
+  tableXml({ rows: Array.from({ length: n }, (_, i) => [cell(20000, `행${i + 1}`), cell(20000, `값${i + 1}`)]) }).replace('pageBreak="CELL"', `pageBreak="${pageBreak}"`);
+/** A centred paragraph shape next to the fixture's left one. */
+const centredHeader = () =>
+  plainHeader().replace('<hh:paraProperties itemCnt="1">', '<hh:paraProperties itemCnt="2">').replace(
+    '</hh:paraPr></hh:paraProperties>',
+    '</hh:paraPr><hh:paraPr id="1" tabPrIDRef="0" condense="0"><hh:align horizontal="CENTER" vertical="BASELINE"/>' +
+      '<hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin>' +
+      '<hh:lineSpacing type="PERCENT" value="100" unit="HWPUNIT"/></hh:paraPr></hh:paraProperties>'
+  );
+
+test('the flow is paginated as print does it: a table that runs past the end of its page is found, one that fits is not', async () => {
+  const { tablesPastThePage } = await import('../dist/hwpx/table-flow.js');
+  const para = (top, height = 20, breakBefore = false) => ({ kind: 'para', text: 'x', images: 0, breakBefore, measured: { text: 'x', width: 600, lines: [{ start: 0, top, left: 0, width: 10, height, baseline: 16, textHeight: 20 }] } });
+  const table = (top, height, breakBefore = false) => ({ kind: 'table', rows: [], caption: null, breakBefore, box: { top, height } });
+  const fits = table(20, 500);
+  const crosses = table(540, 200);
+  const afterBreak = table(900, 900, true);
+  const later = table(1900, 100);
+  const blocks = [para(0), fits, para(520), crosses, para(740), afterBreak, para(1800), later];
+  const past = tablesPastThePage(blocks, 1000);
+  // 540 + 200 fits a 1000px page; after the forced break at 900, 900 tall fits a page of its own; the table at
+  // 1900 sits on the page that starts at 1900 and fits.
+  assert.deepEqual([...past], []);
+  const tight = tablesPastThePage(blocks, 700);
+  assert.ok(tight.has(crosses), 'a table running past the end of a 700px page');
+  assert.ok(tight.has(afterBreak), 'a table taller than a page is always past it');
+  assert.ok(!tight.has(fits));
+});
+
+test('a table the edit made too long for its page is released from its line, as 한글 does it; one that fits or never breaks is left alone', async () => {
+  const doc = await open(
+    body(textPara('머리'), tablePara(rowsTable(2)), tablePara(rowsTable(5, 'NONE')), tablePara(rowsTable(6), 1), tablePara(rowsTable(8, 'TABLE'))),
+    centredHeader()
+  );
+  try {
+    const html = doc.renderHtml({ full: false });
+    const measurement = measured(html);
+    // As a browser laid it out: the first table fits the first page, the others run past their pages' ends.
+    measurement.tables = [
+      { top: 40, height: 100 },
+      { top: 900, height: 300 },
+      { top: 1220, height: 1000 },
+      { top: 2300, height: 900 }
+    ];
+    const pageHeight = ((84188 - 5669 - 5669) / 7200) * 96;
+    assert.ok(pageHeight > 900 && pageHeight < 1000);
+    // Measured line layout on, so the paragraphs do get one written.
+    const out = await doc.applyHtml(html, { measurement });
+    assert.equal(out.applied.tablesReleased, 2);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const tables = [...section.matchAll(/<hp:tbl [^>]*>[\s\S]*?<hp:pos [^>]*\/>/g)].map((m) => m[0]);
+    assert.equal(tables.length, 4);
+    const posOf = (t) => Object.fromEntries([.../<hp:pos ([^>]*)\/>/.exec(t)[1].matchAll(/(\w+)="([^"]*)"/g)].map((a) => [a[1], a[2]]));
+    // Left as the form had them: the table that fits, and the one set never to break.
+    assert.equal(posOf(tables[0]).treatAsChar, '1');
+    assert.equal(posOf(tables[1]).treatAsChar, '1');
+    assert.match(tables[1], /pageBreak="NONE"/);
+    for (const [t, side] of [[tables[2], 'CENTER'], [tables[3], 'LEFT']]) {
+      const pos = posOf(t);
+      assert.deepEqual(
+        { treatAsChar: pos.treatAsChar, flowWithText: pos.flowWithText, vertRelTo: pos.vertRelTo, vertOffset: pos.vertOffset, horzRelTo: pos.horzRelTo, horzAlign: pos.horzAlign },
+        { treatAsChar: '0', flowWithText: '1', vertRelTo: 'PARA', vertOffset: '0', horzRelTo: 'COLUMN', horzAlign: side }
+      );
+      assert.match(t, /textWrap="TOP_AND_BOTTOM"/);
+      assert.match(t, /pageBreak="CELL"/);
+    }
+    // The released tables' paragraphs keep no line as tall as the table: a reader would reserve it twice.
+    const hostOf = (t) => {
+      const at = section.indexOf(t);
+      const end = section.indexOf('</hp:tbl>', at);
+      return section.slice(end, section.indexOf('</hp:p>', end));
+    };
+    assert.ok(section.includes('<hp:linesegarray>'), 'the measured layout was written for the text');
+    for (const t of tables) assert.ok(!hostOf(t).includes('<hp:linesegarray>'), 'a table paragraph kept a line as tall as its table');
+    // Their grids are what they were.
+    assert.match(tables[3], /rowCnt="8"/);
+  } finally {
+    await doc.close();
+  }
+});
+
+test('a table too long for its page that shares its line with text stays as it is, and that is reported', async () => {
+  const doc = await open(body(textPara('머리'), tablePara(rowsTable(6)).replace('<hp:t/></hp:run>', '<hp:t>표 뒤 글</hp:t></hp:run>')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const measurement = measured(html);
+    measurement.tables = [{ top: 900, height: 600 }];
+    const out = await doc.applyHtml(html, { measurement, lineLayout: 'none' });
+    assert.equal(out.applied.tablesReleased, 0);
+    assert.ok(out.gaps.some((g) => /shares its line with text/.test(g.detail)), JSON.stringify(out.gaps));
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.equal((section.match(/treatAsChar="1"/g) ?? []).length, 1);
+  } finally {
+    await doc.close();
+  }
+});

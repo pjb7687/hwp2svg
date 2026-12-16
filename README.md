@@ -95,6 +95,17 @@ one it replaces with only the differing properties rewritten, so everything HTML
 cannot say is kept; a paragraph the edit left alone keeps its shapes. A forced
 page break (`break-before: page`) becomes the paragraph's `pageBreak`.
 
+**Tables that outgrow their page.** 한글 never breaks a table laid out as a
+character (`treatAsChar="1"`) across pages, whatever its `pageBreak`: one that no
+longer fits moves whole to the next page. With a `measurement`, the measured
+flow is paginated as print does it, and a treat-as-char table that runs past the
+end of the page it starts on is released the way 한글's table properties do it:
+`treatAsChar="0"`, `textWrap="TOP_AND_BOTTOM"`, placed at its paragraph
+(`vertRelTo="PARA"`, `vertOffset="0"`, `flowWithText="1"`) across the column on
+the side its paragraph's alignment put it, breaking between rows
+(`pageBreak="CELL"`). A table that fits, or one set never to break
+(`pageBreak="NONE"`), is left as the form had it.
+
 **Pictures.** An `<img>` with a `data:` URI and an explicit size (`mm`, `pt` or
 `px`) is written in: its bytes go to `BinData/`, an `<opf:item ... isEmbeded="1">`
 naming that file goes into `Contents/content.hpf`, and the `<hp:pic>` in the

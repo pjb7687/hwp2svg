@@ -8,6 +8,8 @@ import * as fs from './fs/idb-fs.js';
 import { packageHwpx, hwpxEntries, hwpxPackageFaults, unregisteredBinData } from './hwpx/package.js';
 import { allTables, attachMeasurement, carry, nextObjectId, compareBlocks, flatParagraphs, htmlBlocks, htmlRoot, owpmlBlocks, type Carry, type HwpxApplied, type HwpxGap } from './hwpx/html-apply.js';
 import { ShapeBook, carryFormatting } from './hwpx/format-apply.js';
+import { releaseTable, tablesPastThePage } from './hwpx/table-flow.js';
+import { getPageDims } from './renderer/svg-cache.js';
 import { dropAllLineLayout, pageContentHeight, writeLineLayout, HWPUNIT_PER_PX, type HwpxBlockLines, type HwpxMeasurement } from './hwpx/line-layout.js';
 import { addPicture, decodeDataUri, insertPicture, nextBinDataId } from './hwpx/pictures.js';
 
@@ -182,11 +184,12 @@ export class HwpxDocument {
 
     const out: Carry = {
       gaps: [],
-      applied: { changed: 0, added: 0, removed: 0, tablesRemoved: 0, tablesAdded: 0, cellsResized: 0, pageBreaks: 0, rowsAdded: 0, rowsRemoved: 0, pictures: 0, formatted: 0 },
+      applied: { changed: 0, added: 0, removed: 0, tablesRemoved: 0, tablesAdded: 0, cellsResized: 0, pageBreaks: 0, tablesReleased: 0, rowsAdded: 0, rowsRemoved: 0, pictures: 0, formatted: 0 },
       pictures: [],
       paragraphs: [],
       models: allTables(before),
-      objectIds: { next: nextObjectId(roots) }
+      objectIds: { next: nextObjectId(roots) },
+      flowTables: []
     };
     const root = htmlRoot(html);
     const edited = htmlBlocks(root);
@@ -194,6 +197,7 @@ export class HwpxDocument {
     carry(before, edited, 'document', out, 'section');
     await this.addPictures(out);
     this.carryFormatting(out);
+    this.releaseTables(out, edited);
     const relaid = this.relayout(html, options, out);
     this.invalidateCache();
 
@@ -238,6 +242,34 @@ export class HwpxDocument {
     const book = new ShapeBook(this.dom.header);
     const restyled = carryFormatting(book, pairs);
     out.applied.formatted = restyled.formatted;
+  }
+
+  /**
+   * Release from its line every treat-as-char table the edit made too long for the page it starts on, so 한글
+   * breaks it across pages where the HTML does instead of moving it whole to the next page (hwpx/table-flow.ts).
+   * Where it starts is only known from a measurement; without one every table stays as the form had it.
+   */
+  private releaseTables(out: Carry, edited: ReturnType<typeof htmlBlocks>): void {
+    const section = this.dom.sections[0]?.documentElement;
+    if (!section || !out.flowTables?.length) return;
+    const dims = getPageDims(section);
+    const pageHeight = ((dims.pageBottom - dims.contentTop) * 96) / 25.4;
+    const past = tablesPastThePage(edited, pageHeight);
+    if (!past.size) return;
+    const book = new ShapeBook(this.dom.header);
+    const alignName = ['JUSTIFY', 'LEFT', 'RIGHT', 'CENTER', 'DISTRIBUTE'];
+    for (const { tbl, para, block } of out.flowTables) {
+      if (!past.has(block)) continue;
+      const align = alignName[book.paraState(para.getAttribute('paraPrIDRef') ?? '')?.align ?? 0] ?? 'JUSTIFY';
+      const done = releaseTable(tbl, para, align);
+      if (done === 'released') out.applied.tablesReleased++;
+      else if (done === 'shares-paragraph')
+        out.gaps.push({
+          kind: 'layout',
+          where: 'document',
+          detail: `a table of ${block.rows.length} row(s) is too long for the page it starts on but shares its line with text, so it stays laid out as a character and 한글 moves it whole to the next page`
+        });
+    }
   }
 
   /** The document's text, paragraph by paragraph: what a reader shows as the package's text preview. */

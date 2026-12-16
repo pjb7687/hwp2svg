@@ -1,7 +1,7 @@
 import { localName, children, find, findChild } from '../renderer/svg-utils.js';
 import { findDirectTables, findDirectCells } from '../renderer/svg-table.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
-import { HP_NS, BLOCK_TAGS as BLOCK_LIST, TRANSPARENT_TAGS, SKIPPED_TAGS, type HwpxBlockStyle, type HwpxMeasurement } from './line-layout.js';
+import { HP_NS, BLOCK_TAGS as BLOCK_LIST, TRANSPARENT_TAGS, SKIPPED_TAGS, type HwpxBlockLines, type HwpxBlockStyle, type HwpxMeasurement } from './line-layout.js';
 
 // Carrying an edited HTML document back into the OWPML it was rendered from.
 //
@@ -38,6 +38,11 @@ export interface HwpxApplied {
   cellsResized: number;
   /** Page breaks the edit put before a paragraph or took away. */
   pageBreaks: number;
+  /**
+   * Tables laid out as a character that the edit made too long for the page they start on, released from the
+   * line so 한글 splits them across pages as the HTML does.
+   */
+  tablesReleased: number;
   /** Paragraphs that took the edit's formatting: another character shape for some of their text, or another paragraph shape. */
   formatted: number;
 }
@@ -57,10 +62,27 @@ export interface HtmlPicture {
 }
 
 /** A run of text the HTML renderer emits as one <p>, or one table. Containers nest: section → table → cell. */
-type Block = ParaBlock | TableBlock;
+export type Block = ParaBlock | TableBlock;
 /** `pictures` is set when the block was read from HTML; the OWPML side has its pictures in the document. */
-interface ParaBlock { kind: 'para'; text: string; images: number; pictures?: HtmlPicture[]; el?: Element; style?: HwpxBlockStyle; breakBefore?: boolean }
-interface TableBlock { kind: 'table'; rows: Cell[][]; caption: Block[] | null; breakBefore?: boolean }
+export interface ParaBlock {
+  kind: 'para';
+  text: string;
+  images: number;
+  pictures?: HtmlPicture[];
+  el?: Element;
+  style?: HwpxBlockStyle;
+  /** Where the browser laid it out, when the document was measured. */
+  measured?: HwpxBlockLines;
+  breakBefore?: boolean;
+}
+export interface TableBlock {
+  kind: 'table';
+  rows: Cell[][];
+  caption: Block[] | null;
+  breakBefore?: boolean;
+  /** Where the browser laid it out in the document's flow, for a table of the flow itself when it was measured. */
+  box?: { top: number; height: number };
+}
 interface Cell { colSpan: number; rowSpan: number; blocks: Block[]; el?: Element }
 
 /** The OWPML side keeps the elements each block was read from, so a change can be written back into them. */
@@ -304,7 +326,11 @@ export function attachMeasurement(blocks: Block[], root: Element, measurement: H
     if (found < 0) continue;
     at = found + 1;
     para.style = measured[found].style;
+    para.measured = measured[found];
   }
+  // The tables of the flow itself, in order: the ones the top-level list holds.
+  const flowTables = blocks.filter((b): b is TableBlock => b.kind === 'table');
+  if (measurement.tables && measurement.tables.length === flowTables.length) flowTables.forEach((t, i) => (t.box = measurement.tables![i]));
   const images = Array.from(root.getElementsByTagName('img'));
   const sizes = measurement.images;
   if (!sizes || sizes.length !== images.length) return;
@@ -508,6 +534,8 @@ export interface Carry {
   models?: OwpTableBlock[];
   /** The next free drawing-object id (hp:tbl, hp:pic ... `id`), for an object copied into the document. */
   objectIds?: { next: number };
+  /** Every table of the sections' own flow with the edited table it now holds, for how it may break across pages. */
+  flowTables?: Array<{ tbl: Element; para: Element; block: TableBlock }>;
 }
 
 /**
@@ -562,6 +590,7 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
       // Only a table its paragraph starts with can have the paragraph's break before it.
       const lead = owpmlParagraph(a.para)[0];
       if (lead?.kind === 'table' && lead.tbl === a.tbl) breakAt(a.para, 0, b);
+      if (level === 'section') out.flowTables?.push({ tbl: a.tbl, para: a.para, block: b });
       carryTable(a, b, where, out);
       continue;
     }
@@ -593,6 +622,7 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
         at = made.para;
         out.applied.tablesAdded++;
         breakAt(at, 0, block);
+        if (level === 'section') out.flowTables?.push({ tbl: made.tbl, para: made.para, block });
         carryTable(made, block, where, out);
         continue;
       }
