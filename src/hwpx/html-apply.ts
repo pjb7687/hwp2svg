@@ -305,7 +305,9 @@ function htmlText(el: Element): string {
     for (let c = element.firstChild; c; c = c.nextSibling) visit(c);
   };
   for (let c = el.firstChild; c; c = c.nextSibling) visit(c);
-  return out.replace(/​/g, '').replace(/ /g, ' ');
+  // A variation selector (U+FE00-FE0F, U+E0100-E01EF: ✓ written as ✓︎) only picks a glyph's look in a browser and
+  // 한글 shows it as a box of its own, so it is no text either; MEASURE_SCRIPT skips it the same way.
+  return out.replace(/[\u200b\ufe00-\ufe0f]|\udb40[\udd00-\uddef]/g, '').replace(/\u00a0/g, ' ');
 }
 
 /**

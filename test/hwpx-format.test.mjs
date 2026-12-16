@@ -571,3 +571,19 @@ test("a padding that differs from the table's margin becomes the cell's own in t
     fresh.close?.();
   }
 });
+
+// ── Characters 한글 cannot show ──
+// A variation selector (✓ written as ✓︎ with U+FE0E, an emoji with U+FE0F) only picks a glyph's look in a browser;
+// 한글 draws it as a box of its own after the mark. It is no text: neither written nor counted.
+test('a variation selector after a mark is left out of the .hwpx text, so 한글 shows no box after it', async () => {
+  const doc = await open(body(textPara('과정( )')));
+  try {
+    const edited = doc.renderHtml({ full: false }).replace('과정( )', '과정(✓︎) 완료️');
+    const out = await doc.applyHtml(edited, { lineLayout: 'none' });
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.match(section, /과정\(✓\) 완료</);
+    assert.ok(!/[︀-️]/.test(section), 'a variation selector reached the .hwpx');
+  } finally {
+    await doc.close();
+  }
+});

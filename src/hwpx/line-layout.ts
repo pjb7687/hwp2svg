@@ -205,7 +205,7 @@ const isBullet = (n) => (n.getAttribute('class') || '').split(/\s+/).indexOf('hw
 const charsOf = (block) => {
   const items = [];
   const visit = (n) => {
-    if (n.nodeType === 3) { const s = n.nodeValue || ''; for (let i = 0; i < s.length; i++) { if (s[i] === '\u200b') continue; items.push({ node: n, index: i, ch: s[i] === '\u00a0' ? ' ' : s[i] }); } return; }
+    if (n.nodeType === 3) { const s = n.nodeValue || ''; for (let i = 0; i < s.length; i++) { if (s[i] === '\u200b' || (s[i] >= '\ufe00' && s[i] <= '\ufe0f')) continue; if (s[i] === '\udb40' && s[i + 1] >= '\udd00' && s[i + 1] <= '\uddef') { i++; continue; } items.push({ node: n, index: i, ch: s[i] === '\u00a0' ? ' ' : s[i] }); } return; }
     if (n.nodeType !== 1) return;
     if (n.tagName === 'BR') { items.push({ node: n, index: -1, ch: '\n' }); return; }
     if (SKIP.has(n.tagName)) return;
