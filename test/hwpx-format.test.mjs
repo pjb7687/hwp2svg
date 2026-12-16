@@ -1,0 +1,409 @@
+// Carrying an edit's formatting, rows, tables and pictures into the .hwpx (src/hwpx/format-apply.ts,
+// html-apply.ts). Every document here is a synthetic package; the measurements are written by hand in the shape
+// MEASURE_SCRIPT returns, since there is no browser in these tests.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import { borderFill, headerXml, tableXml, sectionXml, textPara, hwpxZip } from './hwpx-fixture.mjs';
+
+const SOLID = ['SOLID', '0.12 mm', '#000000'];
+const plainHeader = () => headerXml([borderFill({ id: 1 }), borderFill({ id: 2, left: SOLID, right: SOLID, top: SOLID, bottom: SOLID })]);
+
+/**
+ * The header 한글 itself writes: the paragraph shape's margins inside an hp:switch, once in HwpUnitChar units
+ * and once doubled in the default branch.
+ */
+const switchHeader = () =>
+  plainHeader().replace(
+    /<hh:margin>[\s\S]*?<\/hh:margin><hh:lineSpacing [^>]*\/>/,
+    '<hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar">' +
+      '<hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin>' +
+      '<hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:case><hp:default>' +
+      '<hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin>' +
+      '<hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:default></hp:switch>'
+  );
+
+/** A section of body paragraphs after the one holding the section's own settings. */
+const body = (...paras) => sectionXml('').replace('</hs:sec>', `${paras.join('')}</hs:sec>`);
+
+let n = 0;
+async function open(section, header = plainHeader()) {
+  const { HwpxDocument } = await import('../dist/index.js');
+  return HwpxDocument.open(await hwpxZip(header, section), `format-${process.pid}-${n++}`);
+}
+
+const part = async (bytes, name) => (await JSZip.loadAsync(bytes)).file(name).async('text');
+
+/** charPr 0 of the fixture as a browser shows it: Test Sans, 10pt, black. */
+const PLAIN = { font: 'Test Sans', size: 40 / 3, bold: false, italic: false, underline: false, strike: false, color: 'rgb(0, 0, 0)', spacing: 0, lineHeight: 40 / 3 };
+/** paraPr 0 of the fixture: left aligned, 100% line spacing, no margins. */
+const PARA = { align: 'left', alignLast: 'auto', lineHeight: 16, fontSize: 16, indent: 0, marginLeft: 0, marginRight: 0, paddingLeft: 0, marginTop: 0, marginBottom: 0 };
+
+/**
+ * A measurement of `html` in the shape MEASURE_SCRIPT returns: one block per <p> in document order, each one
+ * line long and styled as the fixture's own shapes unless `styles` gives the block (by its text) other runs or
+ * another paragraph look. `line` is the line spacing the header gives, as a factor.
+ */
+function measured(html, styles = {}, line = 1) {
+  const texts = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map((m) =>
+    m[1].replace(/<br\/?>/g, '\n').replace(/<[^>]+>/g, '').replace(/​|&#8203;/g, '').replace(/&amp;/g, '&')
+  );
+  return {
+    contentHeight: 20,
+    blocks: texts.map((text) => {
+      const own = styles[text] ?? {};
+      const runs = (own.runs ?? [{ start: 0, end: text.length }]).map((r) => ({ ...PLAIN, lineHeight: PLAIN.size * line, ...r }));
+      // The renderer gives an empty paragraph the size of its first run.
+      const para = text ? { ...PARA, lineHeight: 16 * line } : { ...PARA, fontSize: PLAIN.size, lineHeight: PLAIN.size * line };
+      return {
+        text,
+        width: 600,
+        lines: [{ start: 0, top: 0, left: 0, width: 100, height: 20, baseline: 16, textHeight: 20 }],
+        style: { runs: text.length ? runs : [], para: { ...para, ...(own.para ?? {}) } }
+      };
+    })
+  };
+}
+
+const charPrs = (header) => [...header.matchAll(/<hh:charPr [^>]*>[\s\S]*?<\/hh:charPr>/g)].map((m) => m[0]);
+const paraPrs = (header) => [...header.matchAll(/<hh:paraPr [^>]*>[\s\S]*?<\/hh:paraPr>/g)].map((m) => m[0]);
+const runsOf = (section, text) => {
+  const at = section.indexOf(text);
+  const start = section.lastIndexOf('<hp:p ', at);
+  const para = section.slice(start, section.indexOf('</hp:p>', at));
+  return [...para.matchAll(/<hp:run charPrIDRef="(\d+)">([\s\S]*?)<\/hp:run>/g)].map((m) => ({ id: m[1], text: m[2].replace(/<[^>]+>/g, '') }));
+};
+
+test('a word made bold in the edit is bold in the .hwpx, in a run of its own, and the rest keeps its shape', async () => {
+  const doc = await open(body(textPara('보통 굵게 보통')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const measurement = measured(html, { '보통 굵게 보통': { runs: [{ start: 0, end: 3 }, { start: 3, end: 5, bold: true }, { start: 5, end: 8 }] } });
+    const out = await doc.applyHtml(html, { measurement, lineLayout: 'none' });
+    assert.equal(out.applied.formatted, 1);
+    const header = await part(out.bytes, 'Contents/header.xml');
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const runs = runsOf(section, '보통 ');
+    assert.deepEqual(runs.map((r) => r.text), ['보통 ', '굵게', ' 보통']);
+    assert.equal(runs[0].id, '0');
+    assert.equal(runs[2].id, '0');
+    const bold = charPrs(header).find((c) => c.includes(`id="${runs[1].id}"`));
+    assert.ok(bold, 'the new character shape is in the header');
+    // A copy of the shape it replaced, with only the weight changed, its children in OWPML's order.
+    assert.match(bold, /<hh:offset [^>]*\/><hh:bold\/>/);
+    assert.match(bold, /height="1000"/);
+    assert.match(header, /<hh:charProperties itemCnt="3">/);
+    // The text is all there and reads back in the order it was written.
+    const { HwpxDocument } = await import('../dist/index.js');
+    const back = await HwpxDocument.open(out.bytes.slice().buffer, `format-back-${n++}`);
+    try {
+      const rendered = back.renderHtml({ full: false });
+      assert.match(rendered, /<span style="[^"]*font-weight:bold[^"]*">굵게<\/span>/);
+    } finally {
+      await back.close();
+    }
+  } finally {
+    await doc.close();
+  }
+});
+
+test('an untouched document takes no new shapes at all', async () => {
+  const doc = await open(body(textPara('하나'), textPara('둘')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const out = await doc.applyHtml(html, { measurement: measured(html), lineLayout: 'none' });
+    assert.equal(out.applied.formatted, 0);
+    const header = await part(out.bytes, 'Contents/header.xml');
+    assert.equal(charPrs(header).length, 2);
+    assert.equal(paraPrs(header).length, 1);
+  } finally {
+    await doc.close();
+  }
+});
+
+test('size, colour, letter spacing and a font the document did not have are carried, the font added to every language', async () => {
+  const doc = await open(body(textPara('첫째'), textPara('둘째')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const look = { font: '새 글꼴', size: 16, color: 'rgb(255, 0, 0)', spacing: -0.8, italic: true, underline: true };
+    const measurement = measured(html, { 첫째: { runs: [{ start: 0, end: 2, ...look }] }, 둘째: { runs: [{ start: 0, end: 2, ...look }] } });
+    const out = await doc.applyHtml(html, { measurement, lineLayout: 'none' });
+    const header = await part(out.bytes, 'Contents/header.xml');
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    // The same change twice is one shape.
+    const [a] = runsOf(section, '첫째');
+    const [b] = runsOf(section, '둘째');
+    assert.equal(a.id, b.id);
+    assert.equal(charPrs(header).length, 3);
+    const shape = charPrs(header).find((c) => c.includes(`id="${a.id}"`));
+    // 16px is 12pt; letter spacing is a percent of the size; the font is font 1 of every language list.
+    assert.match(shape, /height="1200"/);
+    assert.match(shape, /textColor="#FF0000"/);
+    assert.match(shape, /<hh:spacing hangul="-5" latin="-5"/);
+    assert.match(shape, /<hh:fontRef hangul="1" latin="1"/);
+    assert.match(shape, /<hh:italic\/>/);
+    assert.match(shape, /<hh:underline type="BOTTOM" shape="SOLID" color="#FF0000"\/>/);
+    for (const lang of ['HANGUL', 'LATIN']) assert.match(header, new RegExp(`<hh:fontface lang="${lang}" fontCnt="2">.*?<hh:font id="1" face="새 글꼴"`));
+  } finally {
+    await doc.close();
+  }
+});
+
+test("a paragraph's alignment, margins and line spacing are carried, both of 한글's margin branches kept in step", async () => {
+  const doc = await open(body(textPara('가운데'), textPara('그대로')), switchHeader());
+  try {
+    const html = doc.renderHtml({ full: false });
+    // 160% in the header; the edit centres one paragraph, indents it 10px, hangs it 20px and gives it 200%.
+    const measurement = measured(html, {
+      가운데: { runs: [{ start: 0, end: 3, lineHeight: 80 / 3 }], para: { align: 'center', marginLeft: 10, paddingLeft: 20, indent: -20, marginTop: 4 } },
+      그대로: { runs: [{ start: 0, end: 3, lineHeight: 64 / 3 }] }
+    }, 1.6);
+    const out = await doc.applyHtml(html, { measurement, lineLayout: 'none' });
+    const header = await part(out.bytes, 'Contents/header.xml');
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const paraOf = (text) => /paraPrIDRef="(\d+)"/.exec(section.slice(section.lastIndexOf('<hp:p ', section.indexOf(text))))[1];
+    assert.equal(paraOf('그대로'), '0', 'a paragraph the edit left alone keeps its shape');
+    const id = paraOf('가운데');
+    assert.notEqual(id, '0');
+    const shape = paraPrs(header).find((p) => p.includes(`<hh:paraPr id="${id}"`));
+    assert.match(shape, /<hh:align horizontal="CENTER"/);
+    const [caseBranch, defaultBranch] = shape.split('<hp:default>');
+    // The first line starts at 10px (750), the rest 20px further in: a hanging indent of -1500 from 750.
+    assert.match(caseBranch, /<hc:intent value="-1500" unit="HWPUNIT"\/><hc:left value="750" unit="HWPUNIT"\/>/);
+    assert.match(caseBranch, /<hc:prev value="300" unit="HWPUNIT"\/>/);
+    assert.match(defaultBranch, /<hc:intent value="-3000" unit="HWPUNIT"\/><hc:left value="1500" unit="HWPUNIT"\/>/);
+    assert.match(defaultBranch, /<hc:prev value="600" unit="HWPUNIT"\/>/);
+    for (const branch of [caseBranch, defaultBranch]) assert.match(branch, /<hh:lineSpacing type="PERCENT" value="200"/);
+    assert.match(header, /<hh:paraProperties itemCnt="2">/);
+  } finally {
+    await doc.close();
+  }
+});
+
+test('an empty paragraph the edit sized takes that size, the only thing it has to show', async () => {
+  const empty = '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"/></hp:p>';
+  const doc = await open(body(textPara('위'), empty));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const measurement = measured(html);
+    measurement.blocks[measurement.blocks.length - 1].style.para.fontSize = 24;
+    measurement.blocks[measurement.blocks.length - 1].style.para.lineHeight = 24;
+    const out = await doc.applyHtml(html, { measurement, lineLayout: 'none' });
+    const header = await part(out.bytes, 'Contents/header.xml');
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const id = /<hp:run charPrIDRef="(\d+)"\/><\/hp:p><\/hs:sec>/.exec(section)?.[1];
+    assert.ok(id && id !== '0', 'the empty paragraph took a shape of its own');
+    assert.match(charPrs(header).find((c) => c.includes(`id="${id}"`)), /height="1800"/);
+  } finally {
+    await doc.close();
+  }
+});
+
+test('a paragraph whose measured text differs from its own keeps its runs as they are', async () => {
+  const doc = await open(body(textPara('원래 글')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const measurement = measured(html, { '원래 글': { runs: [{ start: 0, end: 4, bold: true }] } });
+    measurement.blocks.at(-1).style.runs = [{ ...PLAIN, start: 0, end: 2, bold: true }];
+    const out = await doc.applyHtml(html, { measurement, lineLayout: 'none' });
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.deepEqual(runsOf(section, '원래 글').map((r) => r.id), ['0']);
+  } finally {
+    await doc.close();
+  }
+});
+
+// ── Rows ──
+
+const cell = (w, text) => ({ bf: 2, w, h: 1500, para: textPara(text, w) });
+const listTable = () =>
+  tableXml({
+    rows: [
+      [cell(20000, '항목'), cell(20000, '금액')],
+      [cell(20000, '여비'), cell(20000, '1,000')],
+      [cell(20000, '숙박'), cell(20000, '2,000')]
+    ]
+  });
+const rowHtml = (a, b) => `<tr><td><p>${a}</p></td><td><p>${b}</p></td></tr>`;
+
+test('a row added to a table is made from a row of the same cells, and the grid is renumbered', async () => {
+  const doc = await open(sectionXml(listTable(), { height: 5000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const last = html.lastIndexOf('</tr>') + 5;
+    const out = await doc.applyHtml(html.slice(0, last) + rowHtml('식비', '3,000') + html.slice(last), { lineLayout: 'none' });
+    assert.equal(out.applied.rowsAdded, 1);
+    assert.deepEqual(out.gaps, []);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    // A reader refuses a table whose rowCnt is not its number of rows.
+    assert.match(section, /<hp:tbl [^>]*rowCnt="4"/);
+    assert.equal((section.match(/<hp:tr>/g) ?? []).length, 4);
+    assert.match(section, /<hp:cellAddr colAddr="0" rowAddr="3"\/>/);
+    assert.match(section, /<hp:cellAddr colAddr="1" rowAddr="3"\/>/);
+    assert.match(section, /<hp:sz width="40000" widthRelTo="ABSOLUTE" height="6000"/);
+    const added = section.slice(section.indexOf('식비') - 600, section.indexOf('3,000'));
+    assert.ok(!added.includes('숙박'), 'the copied row kept the text of the row it was made from');
+    assert.ok(section.includes('2,000'));
+  } finally {
+    await doc.close();
+  }
+});
+
+test('a row removed from a table leaves it, and the rows after it move up', async () => {
+  const doc = await open(sectionXml(listTable(), { height: 5000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const rows = [...html.matchAll(/<tr>[\s\S]*?<\/tr>/g)].map((m) => m[0]);
+    const out = await doc.applyHtml(html.replace(rows[1], ''), { lineLayout: 'none' });
+    assert.equal(out.applied.rowsRemoved, 1);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.match(section, /<hp:tbl [^>]*rowCnt="2"/);
+    assert.ok(!section.includes('여비'));
+    assert.match(section, /<hp:cellAddr colAddr="0" rowAddr="1"\/>/);
+    assert.ok(!section.includes('rowAddr="2"'));
+    assert.match(section, /<hp:sz width="40000" widthRelTo="ABSOLUTE" height="3000"/);
+  } finally {
+    await doc.close();
+  }
+});
+
+test('a row a merged cell runs through is not removed, and that is reported', async () => {
+  const merged = listTable()
+    .replace(/(<hp:cellAddr colAddr="0" rowAddr="1"\/>)<hp:cellSpan colSpan="1" rowSpan="1"\/>/, '$1<hp:cellSpan colSpan="1" rowSpan="2"/>')
+    // The second row's first cell covers the third row's, which therefore has one cell.
+    .replace(/<hp:tr><hp:tc [^>]*>(?:(?!<hp:tc ).)*?숙박[\s\S]*?<\/hp:tc>/, '<hp:tr>');
+  const doc = await open(sectionXml(merged, { height: 5000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const rows = [...html.matchAll(/<tr>[\s\S]*?<\/tr>/g)].map((m) => m[0]);
+    assert.equal(rows.length, 3);
+    const out = await doc.applyHtml(html.replace(rows[2], ''), { lineLayout: 'none' });
+    assert.equal(out.applied.rowsRemoved, 0);
+    assert.ok(out.gaps.some((g) => g.kind === 'structure' && /merged cell/.test(g.detail)), JSON.stringify(out.gaps));
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.match(section, /<hp:tbl [^>]*rowCnt="3"/);
+  } finally {
+    await doc.close();
+  }
+});
+
+test("a cell's height and padding changed in the edit are the cell's in the .hwpx; an unchanged one is left alone", async () => {
+  const doc = await open(sectionXml(listTable(), { height: 5000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    // The renderer writes each td's height and padding inline; the edit changes the second row's first cell.
+    // Every td tag reads the same, so each is found by the text after it.
+    const retag = (source, text, change) => {
+      const at = source.lastIndexOf('<td ', source.indexOf(text));
+      const end = source.indexOf('>', at) + 1;
+      return source.slice(0, at) + change(source.slice(at, end)) + source.slice(end);
+    };
+    let edited = retag(html, '여비', (td) => td.replace(/height:[\d.]+mm/, 'height:12mm').replace(/padding:[^;]+;/, 'padding:1mm 2mm;'));
+    edited = retag(edited, '1,000', (td) => td.replace(/height:[\d.]+mm/, 'height:auto'));
+    const out = await doc.applyHtml(edited, { lineLayout: 'none' });
+    assert.equal(out.applied.cellsResized, 1);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const cells = [...section.matchAll(/<hp:tc [^>]*>[\s\S]*?<\/hp:tc>/g)].map((m) => m[0]);
+    // 12mm is 3402 HWPUNIT; padding is top/bottom 1mm (283), left/right 2mm (567).
+    assert.match(cells[2], /<hp:cellSz width="20000" height="3402"\/>/);
+    assert.match(cells[2], /<hp:cellMargin left="567" right="567" top="283" bottom="283"\/>/);
+    assert.match(cells[2], /hasMargin="1"/);
+    // `auto` says no height to carry, so that cell keeps its own.
+    assert.match(cells[3], /<hp:cellSz width="20000" height="1500"\/>/);
+    assert.match(cells[0], /<hp:cellSz width="20000" height="1500"\/>/);
+  } finally {
+    await doc.close();
+  }
+});
+
+// ── Page breaks ──
+
+test('a page break the edit put before a paragraph, or a wrapper it opens, is the paragraph\'s; one it took away is gone', async () => {
+  const broken = textPara('셋째').replace('pageBreak="0"', 'pageBreak="1"');
+  const doc = await open(body(textPara('첫째'), textPara('둘째'), broken, textPara('넷째')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    // The renderer marks the original's own break with a marker element; the edit drops it and adds two of its own.
+    assert.match(html, /hwp-pagebreak/);
+    const p = (text) => html.slice(html.lastIndexOf('<p ', html.indexOf(text)), html.indexOf('</p>', html.indexOf(text)) + 4);
+    const edited = html
+      .replace(/<div class="hwp-pagebreak"[^>]*><\/div>/, '')
+      .replace(p('둘째'), p('둘째').replace('<p style="', '<p style="break-before:page;'))
+      .replace(p('넷째'), `<section style="page-break-before:always">${p('넷째')}</section>`);
+    const out = await doc.applyHtml(edited, { lineLayout: 'none' });
+    assert.equal(out.applied.pageBreaks, 3);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const breakOf = (text) => /pageBreak="(\d)"/.exec(section.slice(section.lastIndexOf('<hp:p ', section.indexOf(text))))[1];
+    assert.deepEqual(['첫째', '둘째', '셋째', '넷째'].map(breakOf), ['0', '1', '0', '1']);
+  } finally {
+    await doc.close();
+  }
+});
+
+// ── Tables and pictures ──
+
+test('a table the edit added is made from a table of the same grid, as an object of its own', async () => {
+  const doc = await open(sectionXml(listTable(), { height: 5000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const table = html.slice(html.indexOf('<table'), html.indexOf('</table>') + 8);
+    const copy = table.replace('여비', '교통비').replace('1,000', '9,000');
+    const out = await doc.applyHtml(html.replace(table, `${table}${copy}`), { lineLayout: 'none' });
+    assert.equal(out.applied.tablesAdded, 1);
+    assert.deepEqual(out.gaps, []);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const tables = [...section.matchAll(/<hp:tbl id="(\d+)"[^>]*rowCnt="(\d+)"/g)];
+    assert.equal(tables.length, 2);
+    assert.notEqual(tables[0][1], tables[1][1], 'two objects with one id');
+    assert.ok(section.indexOf('교통비') > section.indexOf('여비'));
+    assert.ok(section.includes('9,000') && section.includes('1,000'));
+  } finally {
+    await doc.close();
+  }
+});
+
+/** A 1x1 PNG. */
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
+
+test('a picture standing between paragraphs at a width in percent goes in at the size it was drawn', async () => {
+  const doc = await open(body(textPara('그림 위')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const edited = `${html}<img src="${PNG}" style="display:block;width:100%;max-height:230mm"/>`;
+    // Without a measurement there is no size to give it, and that is said rather than the picture dropped.
+    const blind = await doc.applyHtml(edited, { lineLayout: 'none' });
+    assert.ok(blind.gaps.some((g) => g.kind === 'image'), JSON.stringify(blind.gaps));
+  } finally {
+    await doc.close();
+  }
+  const again = await open(body(textPara('그림 위')));
+  try {
+    const html = again.renderHtml({ full: false });
+    const edited = `${html}<img src="${PNG}" style="display:block;width:100%;max-height:230mm"/>`;
+    const measurement = measured(html);
+    measurement.blocks.push({ text: '', width: 600, lines: [{ start: 0, top: 0, left: 0, width: 0, height: 20, baseline: 16, textHeight: 20 }], style: { runs: [], para: PARA } });
+    measurement.images = [{ width: 400, height: 200 }];
+    const out = await again.applyHtml(edited, { measurement, lineLayout: 'none' });
+    assert.equal(out.applied.pictures, 1, JSON.stringify(out.gaps));
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.match(section, /<hp:sz width="30000" widthRelTo="ABSOLUTE" height="15000"/);
+  } finally {
+    await again.close();
+  }
+});
+
+test('text beside a table in one paragraph is changed in its own runs', async () => {
+  const inline = sectionXml(tableXml({ rows: [[cell(20000, '칸')]] }), { height: 3000 }).replace('<hp:t/></hp:run>', '<hp:t>표 뒤 글</hp:t></hp:run>');
+  const doc = await open(inline);
+  try {
+    const html = doc.renderHtml({ full: false });
+    assert.ok(html.includes('표 뒤 글'));
+    const out = await doc.applyHtml(html.replace('표 뒤 글', '표 뒤 새 글'), { lineLayout: 'none' });
+    assert.equal(out.applied.changed, 1);
+    assert.deepEqual(out.gaps, []);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.ok(section.indexOf('표 뒤 새 글') > section.indexOf('</hp:tbl>'), 'the text moved to the other side of the table');
+  } finally {
+    await doc.close();
+  }
+});

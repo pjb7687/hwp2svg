@@ -1,7 +1,7 @@
 import { localName, children, find, findChild } from '../renderer/svg-utils.js';
 import { findDirectTables, findDirectCells } from '../renderer/svg-table.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
-import { HP_NS } from './line-layout.js';
+import { HP_NS, BLOCK_TAGS as BLOCK_LIST, TRANSPARENT_TAGS, SKIPPED_TAGS, type HwpxBlockStyle, type HwpxMeasurement } from './line-layout.js';
 
 // Carrying an edited HTML document back into the OWPML it was rendered from.
 //
@@ -29,6 +29,17 @@ export interface HwpxApplied {
   tablesRemoved: number;
   /** Pictures the edit added that were written into the document. */
   pictures: number;
+  /** Table rows the edit added, made from a row of the same cells, and rows it removed. */
+  rowsAdded: number;
+  rowsRemoved: number;
+  /** Tables the edit added, made from a table of the same grid. */
+  tablesAdded: number;
+  /** Cells whose height or inner margins the edit changed. */
+  cellsResized: number;
+  /** Page breaks the edit put before a paragraph or took away. */
+  pageBreaks: number;
+  /** Paragraphs that took the edit's formatting: another character shape for some of their text, or another paragraph shape. */
+  formatted: number;
 }
 
 /** A picture the edited HTML carries, as the HTML described it. */
@@ -38,20 +49,25 @@ export interface HtmlPicture {
   /** Its drawn size in HWPUNIT, from the style the HTML gives it, or 0 when it states none. */
   width: number;
   height: number;
+  /** The size the browser drew it at, in HWPUNIT, when the document was measured: what stands when the style
+   * gives no exact size (a percentage, or none at all). */
+  drawn?: { width: number; height: number };
+  /** Its <img>, so a measurement can be matched to it. */
+  el?: Element;
 }
 
 /** A run of text the HTML renderer emits as one <p>, or one table. Containers nest: section → table → cell. */
 type Block = ParaBlock | TableBlock;
 /** `pictures` is set when the block was read from HTML; the OWPML side has its pictures in the document. */
-interface ParaBlock { kind: 'para'; text: string; images: number; pictures?: HtmlPicture[] }
-interface TableBlock { kind: 'table'; rows: Cell[][]; caption: Block[] | null }
-interface Cell { colSpan: number; rowSpan: number; blocks: Block[] }
+interface ParaBlock { kind: 'para'; text: string; images: number; pictures?: HtmlPicture[]; el?: Element; style?: HwpxBlockStyle; breakBefore?: boolean }
+interface TableBlock { kind: 'table'; rows: Cell[][]; caption: Block[] | null; breakBefore?: boolean }
+interface Cell { colSpan: number; rowSpan: number; blocks: Block[]; el?: Element }
 
 /** The OWPML side keeps the elements each block was read from, so a change can be written back into them. */
 export interface OwpParaBlock { kind: 'para'; text: string; images: number; para: Element; parts: InlinePart[]; chunkIndex: number; chunkCount: number }
-interface OwpTableBlock { kind: 'table'; rows: OwpCell[][]; caption: OwpBlock[] | null; tbl: Element; para: Element }
+export interface OwpTableBlock { kind: 'table'; rows: OwpCell[][]; caption: OwpBlock[] | null; tbl: Element; para: Element }
 export type OwpBlock = OwpParaBlock | OwpTableBlock;
-interface OwpCell { colSpan: number; rowSpan: number; blocks: OwpBlock[] }
+interface OwpCell { colSpan: number; rowSpan: number; blocks: OwpBlock[]; tc?: Element }
 /** One text-bearing node inside a paragraph: an <hp:t>, an <hp:lineBreak/>, an <hp:tab/> or an <hp:pic>. */
 interface InlinePart { run: Element; node: Element; text: string; picture: boolean }
 
@@ -133,7 +149,8 @@ function owpmlTable(tbl: Element, para: Element): OwpTableBlock {
       return {
         colSpan: Number(span?.getAttribute('colSpan') ?? 1) || 1,
         rowSpan: Number(span?.getAttribute('rowSpan') ?? 1) || 1,
-        blocks: owpmlBlocks(sub ?? cell)
+        blocks: owpmlBlocks(sub ?? cell),
+        tc: cell
       };
     })
   );
@@ -147,26 +164,45 @@ const nonEmpty = (b: { kind: string; text?: string; images?: number }): boolean 
 
 // ── Reading the edited HTML ───────────────────────────────────────────────────────────────────────────────────
 
-const BLOCK_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'dt', 'dd', 'figcaption', 'pre', 'blockquote']);
-const TRANSPARENT = new Set(['div', 'section', 'article', 'main', 'figure', 'ul', 'ol', 'dl', 'header', 'footer', 'span', 'a', 'nav', 'aside']);
-const SKIPPED = new Set(['colgroup', 'col', 'style', 'script', 'link', 'meta', 'title', 'head']);
+const BLOCK_TAGS = new Set(BLOCK_LIST);
+const TRANSPARENT = new Set(TRANSPARENT_TAGS);
+const SKIPPED = new Set(SKIPPED_TAGS);
 
-export function htmlBlocks(container: Element): Block[] {
+/**
+ * The blocks of a container, in order. `breaks` carries a forced page break (break-before or break-after: page,
+ * on the block itself, a wrapper it opens, or an empty element such as the renderer's own hwp-pagebreak marker)
+ * on to the next block, which is where OWPML keeps one: on the paragraph it comes before.
+ */
+export function htmlBlocks(container: Element, breaks: { pending: boolean } = { pending: false }): Block[] {
   const out: Block[] = [];
+  const push = (block: Block) => {
+    if (breaks.pending) block.breakBefore = true;
+    breaks.pending = false;
+    out.push(block);
+  };
   for (const child of Array.from(container.children)) {
     const tag = child.tagName.toLowerCase();
     if (SKIPPED.has(tag)) continue;
-    if (tag === 'table') out.push(htmlTable(child));
-    else if (BLOCK_TAGS.has(tag)) out.push(htmlPara(child));
+    if (forcesBreak(child, 'before')) breaks.pending = true;
+    if (tag === 'table') push(htmlTable(child));
+    else if (BLOCK_TAGS.has(tag)) push(htmlPara(child));
     else if (TRANSPARENT.has(tag)) {
       // A wrapper holding blocks is walked through; one holding only text is a paragraph of its own, so what
       // was written outside a <p> is still seen rather than lost.
-      const inner = htmlBlocks(child);
+      const inner = htmlBlocks(child, breaks);
       if (inner.length) out.push(...inner);
-      else if (htmlText(child).trim() || child.getElementsByTagName('img').length) out.push(htmlPara(child));
-    } else out.push(htmlPara(child));
+      else if (htmlText(child).trim() || child.getElementsByTagName('img').length) push(htmlPara(child));
+    } else push(htmlPara(child));
+    if (forcesBreak(child, 'after')) breaks.pending = true;
   }
   return out;
+}
+
+/** Whether an element's own style forces a page break on that side of it. */
+function forcesBreak(el: Element, side: 'before' | 'after'): boolean {
+  const style = el.getAttribute('style') ?? '';
+  const value = new RegExp(`(?:^|;)\\s*(?:page-)?break-${side}\\s*:\\s*([a-z-]+)`, 'i').exec(style)?.[1]?.toLowerCase();
+  return value === 'page' || value === 'always' || value === 'left' || value === 'right' || value === 'recto' || value === 'verso';
 }
 
 function htmlTable(table: Element): TableBlock {
@@ -181,7 +217,8 @@ function htmlTable(table: Element): TableBlock {
             .map((cell) => ({
               colSpan: Number(cell.getAttribute('colspan') ?? 1) || 1,
               rowSpan: Number(cell.getAttribute('rowspan') ?? 1) || 1,
-              blocks: htmlBlocks(cell)
+              blocks: htmlBlocks(cell),
+              el: cell
             }))
         );
       else if (['thead', 'tbody', 'tfoot'].includes(tag)) collectRows(child);
@@ -194,8 +231,9 @@ function htmlTable(table: Element): TableBlock {
 }
 
 function htmlPara(el: Element): ParaBlock {
-  const images = Array.from(el.getElementsByTagName('img'));
-  return { kind: 'para', text: htmlText(el), images: images.length, pictures: images.map(htmlPicture) };
+  // An <img> standing on its own between blocks is a paragraph holding that picture.
+  const images = el.tagName.toLowerCase() === 'img' ? [el] : Array.from(el.getElementsByTagName('img'));
+  return { kind: 'para', text: htmlText(el), images: images.length, pictures: images.map(htmlPicture), el };
 }
 
 /** A length in HWPUNIT from a CSS length, for the units that convert exactly; 0 for any other. */
@@ -215,7 +253,8 @@ function htmlPicture(img: Element): HtmlPicture {
   return {
     src: img.getAttribute('src') ?? '',
     width: cssLengthToHwpUnit(declared('width') || `${img.getAttribute('width') ?? ''}px`),
-    height: cssLengthToHwpUnit(declared('height') || `${img.getAttribute('height') ?? ''}px`)
+    height: cssLengthToHwpUnit(declared('height') || `${img.getAttribute('height') ?? ''}px`),
+    el: img
   };
 }
 
@@ -244,6 +283,38 @@ function htmlText(el: Element): string {
   };
   for (let c = el.firstChild; c; c = c.nextSibling) visit(c);
   return out.replace(/​/g, '').replace(/ /g, ' ');
+}
+
+/**
+ * Give each paragraph read from the HTML the style the browser computed for it, and each picture the size the
+ * browser drew it at.
+ *
+ * MEASURE_SCRIPT walks the laid-out page the way htmlBlocks walks the HTML, so the n-th measured block is the
+ * n-th paragraph here. The text has to agree as well: a paragraph two parsers read differently takes nothing,
+ * and keeps the formatting of the original it is written into.
+ */
+export function attachMeasurement(blocks: Block[], root: Element, measurement: HwpxMeasurement | undefined): void {
+  if (!measurement) return;
+  const paras = flatParagraphs(blocks);
+  const measured = measurement.blocks;
+  let at = 0;
+  for (const para of paras) {
+    if (para.kind !== 'para') continue;
+    const found = measured.findIndex((m, i) => i >= at && i < at + 4 && m.text === para.text);
+    if (found < 0) continue;
+    at = found + 1;
+    para.style = measured[found].style;
+  }
+  const images = Array.from(root.getElementsByTagName('img'));
+  const sizes = measurement.images;
+  if (!sizes || sizes.length !== images.length) return;
+  const index = new Map<Element, number>(images.map((img, i) => [img as Element, i]));
+  for (const para of paras)
+    for (const picture of para.pictures ?? []) {
+      const i = picture.el ? index.get(picture.el) : undefined;
+      const size = i === undefined ? undefined : sizes[i];
+      if (size && size.width > 0 && size.height > 0) picture.drawn = { width: Math.round(size.width * 75), height: Math.round(size.height * 75) };
+    }
 }
 
 /** The element a document's blocks are read from: its <article>, else its <body>, else the document itself. */
@@ -431,17 +502,34 @@ export interface Carry {
   applied: HwpxApplied;
   /** Pictures the edit added, to be written into the document once the text is in (hwpx/pictures.ts). */
   pictures: Array<{ para: Element; where: string; picture: HtmlPicture }>;
+  /** Every paragraph of the document with the edited paragraph it now holds, for its formatting (hwpx/format-apply.ts). */
+  paragraphs: Array<{ para: Element; chunk: number; chunks: number; block: ParaBlock }>;
+  /** The document's tables as they were read, for a table the edit added to be made from one of the same grid. */
+  models?: OwpTableBlock[];
+  /** The next free drawing-object id (hp:tbl, hp:pic ... `id`), for an object copied into the document. */
+  objectIds?: { next: number };
 }
 
 /**
  * Walk the two block lists together and write the differences into the OWPML. Matched tables are walked into
  * cell by cell; everything with no counterpart is applied where it can be and reported where it cannot.
  */
-export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carry): void {
+export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carry, level: 'section' | 'nested' = 'nested'): void {
   const steps = align(owp, edited);
+  // A page break belongs to a paragraph of the section itself, never its first one: a section starts a page anyway.
+  const breakAt = (para: Element, chunk: number, block: Block) => {
+    if (level !== 'section' || chunk !== 0) return;
+    const section = para.parentNode as Element | null;
+    if (!section || children(section, 'p')[0] === para) return;
+    const wanted = block.breakBefore ? '1' : '0';
+    const current = para.getAttribute('pageBreak') === '1' || para.getAttribute('pageBreak')?.toUpperCase() === 'TRUE' ? '1' : '0';
+    if (wanted === current) return;
+    para.setAttribute('pageBreak', wanted);
+    out.applied.pageBreaks++;
+  };
   // Additions come after the changes, so a split paragraph's clone goes after the paragraph it came from.
-  const later: Array<{ model: Element; blocks: ParaBlock[] }> = [];
-  const pushAdd = (model: Element, block: ParaBlock) => {
+  const later: Array<{ model: Element; blocks: Block[] }> = [];
+  const pushAdd = (model: Element, block: Block) => {
     const last = later.at(-1);
     if (last && last.model === model) last.blocks.push(block);
     else later.push({ model, blocks: [block] });
@@ -456,13 +544,13 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
     }
     if (step.op === 'add') {
       const b = edited[step.b];
-      if (b.kind === 'table') {
-        out.gaps.push({ kind: 'table', where, detail: `a table of ${b.rows.length} row(s) added here is not in the .hwpx` });
-        continue;
-      }
-      const model = step.after >= 0 ? owp[step.after] : owp.find((x) => x.kind === 'para');
+      const model = step.after >= 0 ? owp[step.after] : (owp.find((x) => x.kind === 'para') ?? owp[0]);
       if (!model) {
-        out.gaps.push({ kind: 'paragraph', where, detail: `no paragraph to take the shape of: "${snippet(b.text)}" is not in the .hwpx` });
+        out.gaps.push(
+          b.kind === 'table'
+            ? { kind: 'table', where, detail: `a table of ${b.rows.length} row(s) added here is not in the .hwpx` }
+            : { kind: 'paragraph', where, detail: `no paragraph to take the shape of: "${snippet(b.text)}" is not in the .hwpx` }
+        );
         continue;
       }
       pushAdd(model.para, b);
@@ -471,6 +559,9 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
     const a = owp[step.a];
     const b = edited[step.b];
     if (a.kind === 'table' && b.kind === 'table') {
+      // Only a table its paragraph starts with can have the paragraph's break before it.
+      const lead = owpmlParagraph(a.para)[0];
+      if (lead?.kind === 'table' && lead.tbl === a.tbl) breakAt(a.para, 0, b);
       carryTable(a, b, where, out);
       continue;
     }
@@ -478,8 +569,12 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
     // Pictures the edit put in this paragraph that the original did not have. The original's own are left
     // alone, so only the surplus is added, newest last.
     for (const picture of (b.pictures ?? []).slice(a.images)) takePicture(a.para, picture, where, out);
+    out.paragraphs.push({ para: a.para, chunk: a.chunkIndex, chunks: a.chunkCount, block: b });
+    breakAt(a.para, a.chunkIndex, b);
     if (a.text === b.text) continue;
-    if (a.chunkCount > 1) {
+    // Text beside a table in one paragraph is written among its own runs; with none of those there is no place
+    // in the paragraph that is this text's rather than the table's.
+    if (a.chunkCount > 1 && !a.parts.some((p) => !p.picture)) {
       out.gaps.push({ kind: 'paragraph', where, detail: `changed text around a table inside one paragraph: "${snippet(b.text)}"` });
       continue;
     }
@@ -489,8 +584,22 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
   for (const { model, blocks } of later) {
     let at = model;
     for (const block of blocks) {
+      if (block.kind === 'table') {
+        const made = cloneTable(at, block, out);
+        if (!made) {
+          out.gaps.push({ kind: 'table', where, detail: `a table of ${block.rows.length} row(s) added here has no table of the same grid in the original to be made from, so it is not in the .hwpx` });
+          continue;
+        }
+        at = made.para;
+        out.applied.tablesAdded++;
+        breakAt(at, 0, block);
+        carryTable(made, block, where, out);
+        continue;
+      }
       at = cloneParagraph(at, block.text);
       out.applied.added++;
+      out.paragraphs.push({ para: at, chunk: 0, chunks: 1, block });
+      breakAt(at, 0, block);
       for (const picture of block.pictures ?? []) takePicture(at, picture, where, out);
     }
   }
@@ -507,30 +616,301 @@ function takePicture(para: Element, picture: HtmlPicture, where: string, out: Ca
     out.gaps.push({ kind: 'image', where, detail: `an image is linked rather than embedded (${picture.src.slice(0, 60)}), so it is not in the .hwpx` });
     return;
   }
-  if (picture.width <= 0 || picture.height <= 0) {
+  // The size the browser drew it at is what the owner saw, so it stands over the declared one when there is one.
+  const size = picture.drawn ?? picture;
+  if (size.width <= 0 || size.height <= 0) {
     out.gaps.push({ kind: 'image', where, detail: 'an image states no size in a unit that converts exactly (mm, pt or px), so it is not in the .hwpx' });
     return;
   }
-  out.pictures.push({ para, where, picture });
+  out.pictures.push({ para, where, picture: { ...picture, width: size.width, height: size.height } });
 }
 
+/** A row's shape: each cell's spans. Two rows of one shape can stand in for each other. */
+const rowShape = (row: Array<{ colSpan: number; rowSpan: number }>) => row.map((c) => `${c.colSpan}x${c.rowSpan}`).join(',');
+const blocksKey = (blocks: Array<Block | OwpBlock>): string =>
+  blocks.map((b) => (b.kind === 'para' ? b.text.replace(/\s+/g, ' ').trim() : `T${b.rows.length}`)).join('\u0002');
+const rowKey = (row: Array<{ blocks: Array<Block | OwpBlock> }>) => row.map((c) => blocksKey(c.blocks)).join('\u0001');
+
+/**
+ * Line up a table's rows with the edited table's. Rows whose cells say the same anchor it; in a stretch that
+ * differs, rows of the same shape are paired in order, so an edited row keeps its own row. What is left over
+ * was removed (`a` with no `b`) or added (`b` with no `a`).
+ */
+function alignRows(a: Array<Array<{ colSpan: number; rowSpan: number; blocks: OwpBlock[] }>>, b: Array<Array<{ colSpan: number; rowSpan: number; blocks: Block[] }>>): Array<{ a?: number; b?: number }> {
+  if (a.length === b.length) return a.map((_, i) => ({ a: i, b: i }));
+  const ka = a.map(rowKey);
+  const kb = b.map(rowKey);
+  const lcs: number[][] = Array.from({ length: ka.length + 1 }, () => new Array<number>(kb.length + 1).fill(0));
+  for (let i = ka.length - 1; i >= 0; i--)
+    for (let j = kb.length - 1; j >= 0; j--) lcs[i][j] = ka[i] === kb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const out: Array<{ a?: number; b?: number }> = [];
+  let i = 0;
+  let j = 0;
+  const settle = (removed: number[], added: number[]) => {
+    const pool = [...removed];
+    const paired: Array<{ a?: number; b?: number }> = [];
+    for (const bj of added) {
+      const at = pool.findIndex((ai) => rowShape(a[ai]) === rowShape(b[bj]));
+      if (at < 0) paired.push({ b: bj });
+      else paired.push({ a: pool.splice(at, 1)[0], b: bj });
+    }
+    for (const ai of pool) paired.push({ a: ai });
+    // Removals first, then the rest in the edited order, so an added row follows the row it was written after.
+    out.push(...paired.filter((p) => p.b === undefined), ...paired.filter((p) => p.b !== undefined).sort((x, y) => x.b! - y.b!));
+  };
+  while (i < ka.length || j < kb.length) {
+    if (i < ka.length && j < kb.length && ka[i] === kb[j]) {
+      out.push({ a: i++, b: j++ });
+      continue;
+    }
+    const removed: number[] = [];
+    const added: number[] = [];
+    while (i < ka.length || j < kb.length) {
+      if (i < ka.length && j < kb.length && ka[i] === kb[j]) break;
+      if (j >= kb.length || (i < ka.length && lcs[i + 1][j] >= lcs[i][j + 1])) removed.push(i++);
+      else added.push(j++);
+    }
+    settle(removed, added);
+  }
+  return out;
+}
+
+/** The rows a cell starting in row `r` spans down to, for every row: [first, last] row index of each cell. */
+function rowSpans(trs: Element[]): Array<Array<[number, number]>> {
+  return trs.map((tr, r) =>
+    findDirectCells(tr).map((cell) => {
+      const span = findChild(cell, 'cellSpan');
+      const rows = Math.max(1, Number(span?.getAttribute('rowSpan') ?? 1) || 1);
+      return [r, r + rows - 1] as [number, number];
+    })
+  );
+}
+
+/** Whether row `r` can go without breaking a merged cell: none of its cells spans down, and none from above spans into it. */
+function rowRemovable(spans: Array<Array<[number, number]>>, r: number): boolean {
+  if (spans[r].some(([, last]) => last > r)) return false;
+  return !spans.slice(0, r).some((row) => row.some(([, last]) => last >= r));
+}
+
+/** Whether a row can go in after row `r` (-1 for before the first) without cutting through a merged cell. */
+function rowInsertable(spans: Array<Array<[number, number]>>, r: number): boolean {
+  return !spans.slice(0, r + 1).some((row) => row.some(([, last]) => last > r));
+}
+
+function cellHeight(tr: Element): number {
+  return Math.max(0, ...findDirectCells(tr).map((cell) => Number(findChild(cell, 'cellSz')?.getAttribute('height') ?? 0) || 0));
+}
+
+/** An empty cell: its first paragraph kept, emptied, and every other one gone. */
+function emptyCell(cell: Element): void {
+  const sub = find(cell, 'subList') ?? cell;
+  const paras = children(sub, 'p');
+  for (const para of paras.slice(1)) sub.removeChild(para);
+  for (const tbl of children(sub, 'tbl')) sub.removeChild(tbl);
+  if (paras[0]) emptyRuns(paras[0]);
+}
+
+/**
+ * Carry an edited table into the original's: cell by cell along rows lined up by `alignRows`, with the rows the
+ * edit added made from a row of the same shape and the rows it removed taken out. A row is only added or removed
+ * where no merged cell crosses it; the table's row count and every cell's row address are rewritten to match,
+ * because a reader refuses a table whose rowCnt is not its number of rows.
+ */
 function carryTable(owp: OwpTableBlock, edited: TableBlock, where: string, out: Carry): void {
-  const rows = Math.min(owp.rows.length, edited.rows.length);
-  if (owp.rows.length !== edited.rows.length)
+  const trs = children(owp.tbl, 'tr');
+  let plan = alignRows(owp.rows, edited.rows);
+  // With no row in common the edit is a different grid, not this one with rows added or taken away: its rows
+  // are written into the original's in order and the difference is reported, rather than every row replaced.
+  if (!plan.some((p) => p.a !== undefined && p.b !== undefined)) {
     out.gaps.push({
       kind: 'structure',
       where,
-      detail: `table rows differ (${owp.rows.length} in the original, ${edited.rows.length} now); the extra rows are not in the .hwpx`
+      detail: `table rows differ (${owp.rows.length} in the original, ${edited.rows.length} now) and no row is the same; the extra rows are not in the .hwpx`
     });
-  for (let r = 0; r < rows; r++) {
-    const cells = Math.min(owp.rows[r].length, edited.rows[r].length);
-    if (owp.rows[r].length !== edited.rows[r].length)
-      out.gaps.push({ kind: 'structure', where, detail: `row ${r + 1} has ${owp.rows[r].length} cell(s) in the original and ${edited.rows[r].length} now` });
-    for (let c = 0; c < cells; c++) carry(owp.rows[r][c].blocks, edited.rows[r][c].blocks, `${where} > table row ${r + 1} cell ${c + 1}`, out);
+    plan = Array.from({ length: Math.min(owp.rows.length, edited.rows.length) }, (_, i) => ({ a: i, b: i }));
   }
+  const structural = plan.some((p) => p.a === undefined || p.b === undefined);
+  const zoned = children(owp.tbl, 'cellzoneList').length > 0;
+  const spans = rowSpans(trs);
+  const carryRow = (cells: OwpCell[], row: Cell[], label: number) => {
+    const n = Math.min(cells.length, row.length);
+    if (cells.length !== row.length)
+      out.gaps.push({ kind: 'structure', where, detail: `row ${label} has ${cells.length} cell(s) in the original and ${row.length} now` });
+    for (let c = 0; c < n; c++) {
+      carry(cells[c].blocks, row[c].blocks, `${where} > table row ${label} cell ${c + 1}`, out);
+      if (cells[c].tc && row[c].el && carryCellBox(cells[c].tc!, row[c].el!)) out.applied.cellsResized++;
+    }
+  };
+  let lastA = -1;
+  let heightDelta = 0;
+  const removed: Element[] = [];
+  const inserts: Array<{ after: number; row: Cell[]; label: number }> = [];
+  for (const step of plan) {
+    if (step.a !== undefined && step.b !== undefined) {
+      carryRow(owp.rows[step.a], edited.rows[step.b], step.b + 1);
+      lastA = step.a;
+    } else if (step.a !== undefined) {
+      if (zoned || !rowRemovable(spans, step.a)) {
+        out.gaps.push({ kind: 'structure', where, detail: `row ${step.a + 1} of the original was removed in the edit, but a merged cell crosses it, so it is still in the .hwpx` });
+        continue;
+      }
+      removed.push(trs[step.a]);
+    } else if (step.b !== undefined) inserts.push({ after: lastA, row: edited.rows[step.b], label: step.b + 1 });
+  }
+  // Added rows, each a copy of a row of its shape: the one it follows when that has the shape, else the nearest.
+  const placed = new Map<number, Element>();
+  for (const { after, row, label } of inserts) {
+    const shape = rowShape(row);
+    const candidates = owp.rows.map((r, i) => i).filter((i) => rowShape(owp.rows[i]) === shape && spans[i].every(([first, last]) => first === last));
+    const model = candidates.sort((x, y) => Math.abs(x - after) - Math.abs(y - after) || y - x)[0];
+    if (zoned || model === undefined || !rowInsertable(spans, after)) {
+      out.gaps.push({ kind: 'structure', where, detail: `a row added at row ${label} has no row of the same cells to be made from, or would cut through a merged cell, so it is not in the .hwpx` });
+      continue;
+    }
+    const copy = trs[model].cloneNode(true) as Element;
+    for (const cell of findDirectCells(copy)) emptyCell(cell);
+    const anchor = placed.get(after) ?? (after >= 0 ? trs[after] : null);
+    if (anchor) owp.tbl.insertBefore(copy, anchor.nextSibling);
+    else owp.tbl.insertBefore(copy, trs[0] ?? null);
+    placed.set(after, copy);
+    heightDelta += cellHeight(copy);
+    const cells = findDirectCells(copy).map((cell) => {
+      const span = findChild(cell, 'cellSpan');
+      return { colSpan: Number(span?.getAttribute('colSpan') ?? 1) || 1, rowSpan: 1, blocks: owpmlBlocks(find(cell, 'subList') ?? cell), tc: cell };
+    });
+    carryRow(cells, row, label);
+    out.applied.rowsAdded++;
+  }
+  for (const tr of removed) {
+    heightDelta -= cellHeight(tr);
+    owp.tbl.removeChild(tr);
+    out.applied.rowsRemoved++;
+  }
+  if (structural) renumberRows(owp.tbl, heightDelta);
   if (owp.caption && edited.caption) carry(owp.caption, edited.caption, `${where} > table caption`, out);
   else if (edited.caption && !owp.caption)
     out.gaps.push({ kind: 'structure', where, detail: `a table label ("${snippet(blocksText(edited.caption))}") added here is not in the .hwpx` });
+}
+
+/** One declaration of an element's own style attribute, or '' when it has none. */
+function declared(el: Element, property: string): string {
+  const style = el.getAttribute('style') ?? '';
+  return (new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'i').exec(style)?.[1] ?? '').trim();
+}
+
+/**
+ * A cell's height and inner margins as the edit states them on its <td>, written into the cell when they differ:
+ * hp:cellSz height, the least height the row may have, as a td's height is; and hp:cellMargin from its padding,
+ * with hasMargin set so the cell's own margins are the ones used. Only lengths that convert exactly are carried;
+ * `auto` or a percentage leaves the cell as it was. Returns whether the cell changed.
+ */
+function carryCellBox(tc: Element, td: Element): boolean {
+  let changed = false;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 30;
+  const height = cssLengthToHwpUnit(declared(td, 'height'));
+  const size = findChild(tc, 'cellSz');
+  if (size && height > 0 && !near(height, Number(size.getAttribute('height')) || 0)) {
+    size.setAttribute('height', String(height));
+    changed = true;
+  }
+  const padding = declared(td, 'padding').split(/\s+/).filter(Boolean);
+  if (padding.length) {
+    const values = padding.map((v) => (/^0+(\.0+)?$/.test(v) ? 0 : cssLengthToHwpUnit(v)));
+    if (values.every((v, i) => v > 0 || /^0/.test(padding[i]))) {
+      const [top, right = top, bottom = top, left = right] = values;
+      const margin = findChild(tc, 'cellMargin');
+      // A cell without margins of its own uses the table's; a padding that says the same is no change.
+      const current = margin && tc.getAttribute('hasMargin') === '1'
+        ? ['left', 'right', 'top', 'bottom'].map((side) => Number(margin.getAttribute(side)) || 0)
+        : null;
+      const wanted = [left, right, top, bottom];
+      if (margin && (!current || wanted.some((v, i) => !near(v, current[i])))) {
+        if (!current) {
+          // The renderer shows the cell's own margins whether or not hasMargin says to use them, so only a
+          // difference from what it showed is an edit.
+          const shown = ['left', 'right', 'top', 'bottom'].map((side) => Number(margin.getAttribute(side)) || 0);
+          if (wanted.every((v, i) => near(v, shown[i]))) return changed;
+        }
+        ['left', 'right', 'top', 'bottom'].forEach((side, i) => margin.setAttribute(side, String(wanted[i])));
+        tc.setAttribute('hasMargin', '1');
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/** Every cell's row address from the row it now sits in, the table's row count, and its height. */
+function renumberRows(tbl: Element, heightDelta: number): void {
+  const trs = children(tbl, 'tr');
+  trs.forEach((tr, r) => {
+    for (const cell of findDirectCells(tr)) findChild(cell, 'cellAddr')?.setAttribute('rowAddr', String(r));
+  });
+  tbl.setAttribute('rowCnt', String(trs.length));
+  const sz = findChild(tbl, 'sz');
+  if (sz && heightDelta) sz.setAttribute('height', String(Math.max(0, (Number(sz.getAttribute('height')) || 0) + heightDelta)));
+}
+
+/**
+ * A table the edit added, made from one of the original's tables with the same grid: a copy of it in a paragraph
+ * of its own after `after`, holding only the table. The grid has to match the edit's — every row the same cells
+ * with the same spans, or at least every row of the edit a row of the model has, merge-free — because the cells'
+ * widths, borders and fills all come from the model; none of that can be read off the HTML.
+ */
+function cloneTable(after: Element, edited: TableBlock, out: Carry): OwpTableBlock | null {
+  const grid = (rows: Array<Array<{ colSpan: number; rowSpan: number }>>) => rows.map(rowShape).join('/');
+  const want = grid(edited.rows);
+  const models = (out.models ?? []).filter((m) => m.tbl.parentNode && localName(m.tbl.parentNode as Element) === 'run');
+  const shapes = new Set(edited.rows.map(rowShape));
+  const model =
+    models.find((m) => grid(m.rows) === want) ??
+    models.find((m) => m.rows.every((r) => r.every((c) => c.rowSpan === 1)) && [...shapes].every((s) => m.rows.some((r) => rowShape(r) === s)));
+  if (!model) return null;
+  const doc = after.ownerDocument!;
+  const para = model.para.cloneNode(false) as Element;
+  para.setAttribute('pageBreak', '0');
+  para.setAttribute('columnBreak', '0');
+  const run = (model.tbl.parentNode as Element).cloneNode(false) as Element;
+  const tbl = model.tbl.cloneNode(true) as Element;
+  // Every drawing object carries an instance id of its own.
+  if (out.objectIds)
+    for (const object of [tbl, ...findAllObjects(tbl)]) if (object.hasAttribute('id')) object.setAttribute('id', String(out.objectIds.next++));
+  run.appendChild(tbl);
+  run.appendChild(element(doc, 't'));
+  para.appendChild(run);
+  after.parentNode!.insertBefore(para, after.nextSibling);
+  return owpmlTable(tbl, para);
+}
+
+const OBJECTS = new Set(['tbl', 'pic', 'rect', 'ellipse', 'line', 'arc', 'polygon', 'curve', 'connectLine', 'container', 'ole', 'equation', 'textart']);
+function findAllObjects(root: Element): Element[] {
+  const out: Element[] = [];
+  const walk = (el: Element) => {
+    for (const child of Array.from(el.children)) {
+      if (OBJECTS.has(ln(child))) out.push(child);
+      walk(child);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/** The highest drawing-object id in these sections, plus one. */
+export function nextObjectId(roots: Element[]): number {
+  let max = 0;
+  for (const root of roots) for (const object of findAllObjects(root)) max = Math.max(max, Number(object.getAttribute('id')) || 0);
+  return max + 1;
+}
+
+/** Every table of a block list, nested ones included, in document order. */
+export function allTables(blocks: OwpBlock[]): OwpTableBlock[] {
+  const out: OwpTableBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind !== 'table') continue;
+    out.push(block);
+    for (const row of block.rows) for (const cell of row) out.push(...allTables(cell.blocks));
+  }
+  return out;
 }
 
 const snippet = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -566,13 +946,15 @@ export function compareBlocks(a: Block[], b: Block[], where = 'document'): strin
 }
 
 /** Every paragraph block of a block tree, in document order; captions come before rows, as in the HTML. */
-export function flatParagraphs(blocks: OwpBlock[]): OwpParaBlock[] {
-  const out: OwpParaBlock[] = [];
+export function flatParagraphs(blocks: OwpBlock[]): OwpParaBlock[];
+export function flatParagraphs(blocks: Block[]): ParaBlock[];
+export function flatParagraphs(blocks: Array<OwpBlock | Block>): Array<OwpParaBlock | ParaBlock> {
+  const out: Array<OwpParaBlock | ParaBlock> = [];
   for (const block of blocks) {
     if (block.kind === 'para') out.push(block);
     else {
-      if (block.caption) out.push(...flatParagraphs(block.caption));
-      for (const row of block.rows) for (const cell of row) out.push(...flatParagraphs(cell.blocks));
+      if (block.caption) out.push(...flatParagraphs(block.caption as Block[]));
+      for (const row of block.rows) for (const cell of row) out.push(...flatParagraphs(cell.blocks as Block[]));
     }
   }
   return out;

@@ -6,11 +6,12 @@ import { cssLengthToHwpUnit } from './html-apply.js';
 // rather than in whatever edits the HTML in the middle. They are not a style guide: every rule below is
 // something hwpx/html-apply.ts demonstrably cannot carry, taken from what that writer actually reads.
 //
-// What the writer reads from the HTML is narrow: the block structure (which paragraphs, which tables, which
-// rows and cells), each paragraph's text, its line breaks, and its pictures. Everything else — fonts, sizes,
-// colours, alignment, line spacing, borders, cell widths — it takes from the original document's own OWPML and
-// never from the HTML. That is why there is no rule here about colours or units of length in general: changing
-// them in the HTML cannot reach the .hwpx either way, so a rule about them would be invented, not derived.
+// What the writer reads from the HTML is the block structure (which paragraphs, which tables, which rows and
+// cells), each paragraph's text, its line breaks and its pictures, and — through the host's measurement — the
+// computed style each paragraph was shown in (fonts, sizes, colours, alignment, line spacing; format-apply.ts).
+// Borders, fills and column widths come from the original's own OWPML. Formatting is read as the browser
+// computed it, so any CSS that styles text can be carried, and there is no rule here about colours or units of
+// length: a rule about them would be invented, not derived.
 //
 // Two things the renderer itself emits look like layout CSS and are not flagged, because they do have an OWPML
 // counterpart: the flex row a LEFT or RIGHT table caption sits in (hp:caption keeps its side), and the

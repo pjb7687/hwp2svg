@@ -73,10 +73,27 @@ const { bytes, gaps, applied } = await doc.applyHtml(edited, { measurement });
 await fs.writeFile('document.hwpx', bytes);
 ```
 
-`gaps` lists everything the OWPML could not take — a table the edit added, a
-row the grid has no place for, an image that is linked rather than embedded or
-states no exact size. It is never empty silently: show it to whoever is about
-to send the document on.
+`gaps` lists everything the OWPML could not take — a table the edit added that
+no table of the original has the grid of, a row with no row of the same cells
+to be made from or one a merged cell runs through, an image that is linked
+rather than embedded or has no size. It is never empty silently: show it to
+whoever is about to send the document on.
+
+**Tables.** A row the edit added is a copy of a row with the same cells, a row
+it removed is taken out, and the table's `rowCnt` and every cell's `rowAddr`
+are rewritten to match; neither is done across a merged cell. A table the edit
+added is a copy of one of the original's tables with the same grid, since the
+widths, borders and fills come from the model. A `<td>`'s `height` and
+`padding` become the cell's `cellSz` height and `cellMargin`.
+
+**Formatting.** With a `measurement`, the browser's computed style of every
+edited paragraph is carried too: each run takes a character shape (`hh:charPr`)
+with the edit's font, size, weight, slant, underline, colour and letter
+spacing, and each paragraph a paragraph shape (`hh:paraPr`) with its alignment,
+margins, indent and line spacing. A shape that has to change is a copy of the
+one it replaces with only the differing properties rewritten, so everything HTML
+cannot say is kept; a paragraph the edit left alone keeps its shapes. A forced
+page break (`break-before: page`) becomes the paragraph's `pageBreak`.
 
 **Pictures.** An `<img>` with a `data:` URI and an explicit size (`mm`, `pt` or
 `px`) is written in: its bytes go to `BinData/`, an `<opf:item ... isEmbeded="1">`

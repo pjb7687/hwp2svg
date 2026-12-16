@@ -6,7 +6,8 @@ export { registerFont, clearFonts } from './renderer/svg-renderer.js';
 export { renderToHtml, type HtmlOptions } from './renderer/html-renderer.js';
 import * as fs from './fs/idb-fs.js';
 import { packageHwpx, hwpxEntries, hwpxPackageFaults, unregisteredBinData } from './hwpx/package.js';
-import { carry, compareBlocks, flatParagraphs, htmlBlocks, htmlRoot, owpmlBlocks, type Carry, type HwpxApplied, type HwpxGap } from './hwpx/html-apply.js';
+import { allTables, attachMeasurement, carry, nextObjectId, compareBlocks, flatParagraphs, htmlBlocks, htmlRoot, owpmlBlocks, type Carry, type HwpxApplied, type HwpxGap } from './hwpx/html-apply.js';
+import { ShapeBook, carryFormatting } from './hwpx/format-apply.js';
 import { dropAllLineLayout, pageContentHeight, writeLineLayout, HWPUNIT_PER_PX, type HwpxBlockLines, type HwpxMeasurement } from './hwpx/line-layout.js';
 import { addPicture, decodeDataUri, insertPicture, nextBinDataId } from './hwpx/pictures.js';
 
@@ -179,9 +180,20 @@ export class HwpxDocument {
     const drift = compareBlocks(before, htmlBlocks(htmlRoot(this.renderHtml({ full: false }))));
     if (drift) throw new Error(`Cannot apply HTML to this document: reading its OWPML disagrees with rendering it (${drift}).`);
 
-    const out: Carry = { gaps: [], applied: { changed: 0, added: 0, removed: 0, tablesRemoved: 0, pictures: 0 }, pictures: [] };
-    carry(before, htmlBlocks(htmlRoot(html)), 'document', out);
+    const out: Carry = {
+      gaps: [],
+      applied: { changed: 0, added: 0, removed: 0, tablesRemoved: 0, tablesAdded: 0, cellsResized: 0, pageBreaks: 0, rowsAdded: 0, rowsRemoved: 0, pictures: 0, formatted: 0 },
+      pictures: [],
+      paragraphs: [],
+      models: allTables(before),
+      objectIds: { next: nextObjectId(roots) }
+    };
+    const root = htmlRoot(html);
+    const edited = htmlBlocks(root);
+    attachMeasurement(edited, root, options.measurement);
+    carry(before, edited, 'document', out, 'section');
     await this.addPictures(out);
+    this.carryFormatting(out);
     const relaid = this.relayout(html, options, out);
     this.invalidateCache();
 
@@ -213,6 +225,19 @@ export class HwpxDocument {
     }
     // The pictures are now files in the document, so the loaded picture map is out of date.
     this.dom.binData = (await loadHwpxDom(this.dom.docId)).binData;
+  }
+
+  /**
+   * Write the formatting the browser showed into the paragraphs that hold the edit: each run's character shape
+   * and each paragraph's shape, where they differ from what the original's shapes say. Without a measurement
+   * there is no computed style to go by and the original's formatting stands.
+   */
+  private carryFormatting(out: Carry): void {
+    const pairs = out.paragraphs.flatMap(({ para, chunk, chunks, block }) => (block.style ? [{ para, chunk, chunks, style: block.style }] : []));
+    if (!pairs.length) return;
+    const book = new ShapeBook(this.dom.header);
+    const restyled = carryFormatting(book, pairs);
+    out.applied.formatted = restyled.formatted;
   }
 
   /** The document's text, paragraph by paragraph: what a reader shows as the package's text preview. */

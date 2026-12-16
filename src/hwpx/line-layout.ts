@@ -33,13 +33,69 @@ export interface HwpxBlockLines {
   /** The width of the block's page or cell content box, which a line's own width is measured inside. */
   width: number;
   lines: HwpxLine[];
+  /** How the browser styled the block: its characters run by run, and the paragraph itself. */
+  style?: HwpxBlockStyle;
+}
+
+/** One character's look as the browser computed it. Lengths are CSS pixels. */
+export interface HwpxLook {
+  /** The first family of the computed font-family: the font the document asks for. */
+  font: string;
+  size: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  /** As computed: `rgb(r, g, b)` or `rgba(r, g, b, a)`. */
+  color: string;
+  /** letter-spacing; 0 for normal. */
+  spacing: number;
+  /** The used line height; 0 for normal. */
+  lineHeight: number;
+}
+
+/** A run of characters that look the same: `start` up to `end` (exclusive) in the block's text. */
+export interface HwpxRunLook extends HwpxLook {
+  start: number;
+  end: number;
+}
+
+/** A paragraph's own layout as computed. Lengths are CSS pixels. */
+export interface HwpxParaLook {
+  align: string;
+  alignLast: string;
+  /** The used line height; 0 for normal. */
+  lineHeight: number;
+  fontSize: number;
+  indent: number;
+  marginLeft: number;
+  marginRight: number;
+  paddingLeft: number;
+  marginTop: number;
+  marginBottom: number;
+}
+
+export interface HwpxBlockStyle {
+  runs: HwpxRunLook[];
+  para: HwpxParaLook;
 }
 
 /** A measured document: its text blocks in document order, and how tall the whole laid-out document came out. */
 export interface HwpxMeasurement {
   blocks: HwpxBlockLines[];
   contentHeight: number;
+  /** Every <img> of the document's root, in document order, at the size the browser drew it. */
+  images?: Array<{ width: number; height: number }>;
 }
+
+// How the edited HTML is read into blocks. html-apply.ts walks the HTML with these and MEASURE_SCRIPT walks the
+// laid-out page with the same ones, so the n-th measured block is the n-th paragraph the writer reads.
+/** Elements that are a paragraph of their own. */
+export const BLOCK_TAGS = ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'dt', 'dd', 'figcaption', 'pre', 'blockquote'];
+/** Wrappers that are walked through: their blocks are the document's, and only one holding text alone is a paragraph. */
+export const TRANSPARENT_TAGS = ['div', 'section', 'article', 'main', 'figure', 'ul', 'ol', 'dl', 'header', 'footer', 'span', 'a', 'nav', 'aside'];
+/** Never read. */
+export const SKIPPED_TAGS = ['colgroup', 'col', 'style', 'script', 'link', 'meta', 'title', 'head'];
 
 /** A CSS pixel is 1/96 inch and a HWPUNIT is 1/7200, so a pixel is exactly 75 of them. */
 export const HWPUNIT_PER_PX = 75;
@@ -111,10 +167,14 @@ export function pageContentHeight(section: Document): number {
 /**
  * The measuring pass, for a host to run in a browser over the edited HTML. It returns an HwpxMeasurement.
  *
- * It walks each block's characters in order, asks the browser for each one's rectangle, and starts a new line
- * where a rectangle stops overlapping the line being built. Overlap decides, not the top edge: a smaller run on
- * the same line — a form's trailing spaces at 1pt — sits lower than the text beside it and would otherwise read
- * as a line of its own.
+ * It walks the document the way html-apply.ts reads it — the same block, wrapper and skipped elements, a table's
+ * caption before its rows — so the blocks come out in the order the writer reads its paragraphs. For each one it
+ * asks the browser for each character's rectangle, and starts a new line where a rectangle stops overlapping the
+ * line being built. Overlap decides, not the top edge: a smaller run on the same line — a form's trailing spaces
+ * at 1pt — sits lower than the text beside it and would otherwise read as a line of its own.
+ *
+ * It also records how the browser styled each block, run by run, from the computed style: that is what the
+ * owner saw, whether the edit wrote it inline, through a class, or by wrapping the text in <strong>.
  *
  * The characters counted are the characters OWPML holds, so the offsets mean the same thing on both sides: the
  * zero-width space the HTML renderer puts in an empty paragraph to keep its height is left out, a <br> counts as
@@ -122,43 +182,68 @@ export function pageContentHeight(section: Document): number {
  * not the paragraph's text.
  */
 export const MEASURE_SCRIPT = String.raw`(() => {
-const BLOCK = new Set(['P','H1','H2','H3','H4','H5','H6','LI','DT','DD','FIGCAPTION','PRE','BLOCKQUOTE']);
-const SKIP = new Set(['COLGROUP','COL','STYLE','SCRIPT','LINK','META','TITLE','HEAD']);
+const up = (list) => new Set(list.map((t) => t.toUpperCase()));
+const BLOCK = up(${JSON.stringify(BLOCK_TAGS)});
+const TRANSPARENT = up(${JSON.stringify(TRANSPARENT_TAGS)});
+const SKIP = up(${JSON.stringify(SKIPPED_TAGS)});
 const originOf = (el) => {
   for (let p = el.parentElement; p; p = p.parentElement) if (p.tagName === 'TD' || p.tagName === 'TH' || p.tagName === 'CAPTION' || p.tagName === 'ARTICLE' || p.tagName === 'BODY') return p;
   return document.body;
 };
+const num = (v) => parseFloat(v || '0') || 0;
 const contentBox = (el) => {
   const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-  const n = (v) => parseFloat(v || '0') || 0;
-  return { top: r.top + n(s.borderTopWidth) + n(s.paddingTop), left: r.left + n(s.borderLeftWidth) + n(s.paddingLeft),
-           width: r.width - n(s.paddingLeft) - n(s.paddingRight) - n(s.borderLeftWidth) - n(s.borderRightWidth) };
+  return { top: r.top + num(s.borderTopWidth) + num(s.paddingTop), left: r.left + num(s.borderLeftWidth) + num(s.paddingLeft),
+           width: r.width - num(s.paddingLeft) - num(s.paddingRight) - num(s.borderLeftWidth) - num(s.borderRightWidth) };
 };
+const isBullet = (n) => (n.getAttribute('class') || '').split(/\s+/).indexOf('hwp-bullet') >= 0;
 const charsOf = (block) => {
   const items = [];
   const visit = (n) => {
-    if (n.nodeType === 3) { const s = n.nodeValue || ''; for (let i = 0; i < s.length; i++) { if (s[i] === '​') continue; items.push({ node: n, index: i, ch: s[i] === ' ' ? ' ' : s[i] }); } return; }
+    if (n.nodeType === 3) { const s = n.nodeValue || ''; for (let i = 0; i < s.length; i++) { if (s[i] === '\u200b') continue; items.push({ node: n, index: i, ch: s[i] === '\u00a0' ? ' ' : s[i] }); } return; }
     if (n.nodeType !== 1) return;
     if (n.tagName === 'BR') { items.push({ node: n, index: -1, ch: '\n' }); return; }
     if (SKIP.has(n.tagName)) return;
-    if ((n.getAttribute('class') || '').split(/\s+/).indexOf('hwp-bullet') >= 0) return;
+    if (isBullet(n)) return;
     for (let c = n.firstChild; c; c = c.nextSibling) visit(c);
   };
   for (let c = block.firstChild; c; c = c.nextSibling) visit(c);
   return items;
 };
+const looks = new Map();
+const lookOf = (el) => {
+  let look = looks.get(el);
+  if (look) return look;
+  const s = getComputedStyle(el);
+  let underline = false, strike = false;
+  for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
+    const d = getComputedStyle(p).textDecorationLine || '';
+    if (d.indexOf('underline') >= 0) underline = true;
+    if (d.indexOf('line-through') >= 0) strike = true;
+  }
+  look = { font: (s.fontFamily.split(',')[0] || '').trim().replace(/^['"]|['"]$/g, ''), size: num(s.fontSize),
+           bold: (parseInt(s.fontWeight, 10) || 400) >= 600, italic: s.fontStyle !== 'normal', underline, strike, color: s.color,
+           spacing: s.letterSpacing === 'normal' ? 0 : num(s.letterSpacing), lineHeight: s.lineHeight === 'normal' ? 0 : num(s.lineHeight) };
+  looks.set(el, look);
+  return look;
+};
 const range = document.createRange();
 const out = [];
-const page = document.querySelector('article') || document.body;
-const pageStyle = getComputedStyle(page);
-const contentHeight = page.scrollHeight - (parseFloat(pageStyle.paddingTop || '0') || 0) - (parseFloat(pageStyle.paddingBottom || '0') || 0);
-for (const block of Array.from(document.querySelectorAll('*'))) {
-  if (!BLOCK.has(block.tagName)) continue;
+const root = document.querySelector('article') || document.body;
+const rootStyle = getComputedStyle(root);
+const contentHeight = root.scrollHeight - num(rootStyle.paddingTop) - num(rootStyle.paddingBottom);
+const measure = (block) => {
   const origin = contentBox(originOf(block));
   const items = charsOf(block);
   const lines = [];
+  const runs = [];
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
+    const el = it.index < 0 ? it.node : it.node.parentElement;
+    const look = lookOf(el || block);
+    const last = runs.length ? runs[runs.length - 1] : null;
+    if (last && last.look === look) last.end = i + 1;
+    else runs.push({ start: i, end: i + 1, look });
     let rect;
     if (it.index < 0) rect = it.node.getBoundingClientRect();
     else { range.setStart(it.node, it.index); range.setEnd(it.node, it.index + 1); rect = range.getBoundingClientRect(); }
@@ -173,7 +258,8 @@ for (const block of Array.from(document.querySelectorAll('*'))) {
   }
   // An empty paragraph still takes a line: the renderer gives it the height of its own character shape.
   const box = block.getBoundingClientRect();
-  const fontPx = parseFloat(getComputedStyle(block).fontSize || '0') || 0;
+  const s = getComputedStyle(block);
+  const fontPx = num(s.fontSize);
   if (!lines.length) lines.push({ start: 0, top: box.top, bottom: box.top + (box.height || fontPx), left: box.left, right: box.left });
   out.push({
     text: items.map((it) => it.ch).join(''),
@@ -184,8 +270,46 @@ for (const block of Array.from(document.querySelectorAll('*'))) {
       // A browser hands out no baseline for a line box; the glyph box less the font's descent is the usable
       // approximation, and OWPML uses it only to place the text inside its own line.
       baseline: Math.max(0, (l.bottom - l.top) * 0.8), textHeight: Math.max(0, l.bottom - l.top)
-    }))
+    })),
+    style: {
+      runs: runs.map((r) => Object.assign({ start: r.start, end: r.end }, r.look)),
+      para: { align: s.textAlign, alignLast: s.textAlignLast, lineHeight: s.lineHeight === 'normal' ? 0 : num(s.lineHeight), fontSize: fontPx,
+              indent: num(s.textIndent), marginLeft: num(s.marginLeft), marginRight: num(s.marginRight), paddingLeft: num(s.paddingLeft),
+              marginTop: num(s.marginTop), marginBottom: num(s.marginBottom) }
+    }
   });
-}
-return { blocks: out, contentHeight: Math.max(contentHeight, 0) };
+};
+const textOf = (el) => charsOf(el).map((it) => it.ch).join('');
+// The walk html-apply.ts makes (htmlBlocks): returns how many blocks the container held.
+const walk = (container) => {
+  let n = 0;
+  for (const child of Array.from(container.children)) {
+    const tag = child.tagName;
+    if (SKIP.has(tag)) continue;
+    n++;
+    if (tag === 'TABLE') table(child);
+    else if (BLOCK.has(tag)) measure(child);
+    else if (TRANSPARENT.has(tag)) {
+      const inner = walk(child);
+      if (inner) n += inner - 1;
+      else if (textOf(child).trim() || child.getElementsByTagName('img').length) measure(child);
+      else n--;
+    } else measure(child);
+  }
+  return n;
+};
+const table = (el) => {
+  const caption = Array.from(el.children).find((c) => c.tagName === 'CAPTION');
+  if (caption && !walk(caption) && textOf(caption).trim()) measure(caption);
+  const rows = (parent) => {
+    for (const child of Array.from(parent.children)) {
+      if (child.tagName === 'TR') { for (const cell of Array.from(child.children)) if (cell.tagName === 'TD' || cell.tagName === 'TH') walk(cell); }
+      else if (child.tagName === 'THEAD' || child.tagName === 'TBODY' || child.tagName === 'TFOOT') rows(child);
+    }
+  };
+  rows(el);
+};
+walk(root);
+const images = Array.from(root.getElementsByTagName('img')).map((img) => { const r = img.getBoundingClientRect(); return { width: r.width, height: r.height }; });
+return { blocks: out, contentHeight: Math.max(contentHeight, 0), images };
 })()`;
