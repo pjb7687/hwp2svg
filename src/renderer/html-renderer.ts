@@ -13,6 +13,7 @@ import type { Caches, CharShapeInfo, ParaShapeInfo, BorderFillInfo } from './svg
 import {
   hu2mm, attr, intAttr, find, findChild, children, localName,
   fontFamilyWithFallback, isCJK, binDataHref, binDataItemId,
+  cellMarginHu,
 } from './svg-utils.js';
 import { buildCaches, getPageDims } from './svg-cache.js';
 import { findDirectTables, findDirectCells } from './svg-table.js';
@@ -559,15 +560,8 @@ function renderCell(cellEl: Element, caches: Caches, tableBf: BorderFillInfo | u
   const subList = find(cellEl, 'subList');
   const vertAlign = subList ? attr(subList, 'vertAlign', 'TOP').toUpperCase() : 'TOP';
 
-  const marginEl = findChild(cellEl, 'cellMargin');
-  const HWP_SENTINEL = 4294967295;
-  const HWP_DEFAULT_MARGIN = 141;
-  const readMargin = (side: string): number => {
-    const raw = marginEl
-      ? intAttr(marginEl, side, HWP_SENTINEL)
-      : intAttr(cellEl, `margin${side.charAt(0).toUpperCase() + side.slice(1)}`, HWP_SENTINEL);
-    return raw === HWP_SENTINEL ? HWP_DEFAULT_MARGIN : raw;
-  };
+  // As 한글 applies them: the cell's own margins only with hasMargin="1", else the table's (svg-utils.ts).
+  const readMargin = (side: 'left' | 'right' | 'top' | 'bottom'): number => cellMarginHu(cellEl, side);
   const mLeft = hu2mm(readMargin('left'));
   const mRight = hu2mm(readMargin('right'));
   const mTop = hu2mm(readMargin('top'));

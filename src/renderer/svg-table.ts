@@ -7,6 +7,7 @@ import type { Caches, BorderFillInfo, PageDims, LayoutItem, TableResult } from '
 import {
   hu2mm, escapeXml, attr, intAttr, find, children, findChild,
   isCJK, fontForChar, spacingForChar, fontFamilyWithFallback, wrapText, estimateTextWidth, binDataHref, binDataItemId,
+  cellMarginHu,
 } from './svg-utils.js';
 import { collectRuns, letterSpacingAttr, textDecorationAttr, renderPictures } from './svg-text.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
@@ -424,16 +425,9 @@ export function adjustRowHeights(
       }
       if (linesegContentH === 0) continue;
 
-      // Cell margins — 0xFFFFFFFF (4294967295) is HWP "use default" sentinel → treat as 141 HU
-      const HWP_DEFAULT_MARGIN = 141;
-      const HWP_SENTINEL = 4294967295;
-      const marginEl = findChild(cellEl, 'cellMargin');
-      function readMarginVal(el: Element | null, fallbackEl: Element, attr1: string, attr2: string): number {
-        const raw = el ? intAttr(el, attr1, HWP_SENTINEL) : intAttr(fallbackEl, attr2, HWP_SENTINEL);
-        return raw === HWP_SENTINEL ? HWP_DEFAULT_MARGIN : raw;
-      }
-      const cellMTop = hu2mm(readMarginVal(marginEl, cellEl, 'top', 'marginTop'));
-      const cellMBottom = hu2mm(readMarginVal(marginEl, cellEl, 'bottom', 'marginBottom'));
+      // Cell margins as 한글 applies them (svg-utils.ts cellMarginHu: hasMargin, else the table's inMargin).
+      const cellMTop = hu2mm(cellMarginHu(cellEl, 'top'));
+      const cellMBottom = hu2mm(cellMarginHu(cellEl, 'bottom'));
 
       const neededH = cellMTop + hu2mm(linesegContentH) + cellMBottom;
       const currentH = rowHeights.get(rowAddr) ?? 0;
@@ -473,15 +467,8 @@ export function renderCellContent(
   }
   const parts: string[] = [];
 
-  // Cell margins (child element or flat attributes)
-  // 0xFFFFFFFF (4294967295) is HWP "use default" sentinel → treat as 141 HU
-  const HWP_MARGIN_SENTINEL = 4294967295;
-  const HWP_DEFAULT_CELL_MARGIN = 141;
-  const marginEl = findChild(cellEl, 'cellMargin');
-  function readCellMarginVal(side: string): number {
-    const raw = marginEl ? intAttr(marginEl, side, HWP_MARGIN_SENTINEL) : intAttr(cellEl, `margin${side.charAt(0).toUpperCase() + side.slice(1)}`, HWP_MARGIN_SENTINEL);
-    return raw === HWP_MARGIN_SENTINEL ? HWP_DEFAULT_CELL_MARGIN : raw;
-  }
+  // Cell margins as 한글 applies them (svg-utils.ts cellMarginHu: hasMargin, else the table's inMargin).
+  const readCellMarginVal = (side: 'left' | 'right' | 'top' | 'bottom'): number => cellMarginHu(cellEl, side);
   const mLeft = hu2mm(readCellMarginVal('left'));
   const mRight = hu2mm(readCellMarginVal('right'));
   const mTop = hu2mm(readCellMarginVal('top'));
@@ -1347,10 +1334,7 @@ export function renderTableWithPageBreaks(
       // The shift lines up the overflow content with the NEW cellContentY
       // (yPos + cellMargin.top) so the continuation fragment preserves the
       // cell's own top padding independently on the new page.
-      const cellMarginEl = findChild(cellEl, 'cellMargin');
-      const HWP_SENTINEL = 4294967295;
-      const rawTop = cellMarginEl ? intAttr(cellMarginEl, 'top', HWP_SENTINEL) : intAttr(cellEl, 'marginTop', HWP_SENTINEL);
-      const contMTopMm = hu2mm(rawTop === HWP_SENTINEL ? 141 : rawTop);
+      const contMTopMm = hu2mm(cellMarginHu(cellEl, 'top'));
       const shift = (rowY + consumedH) - (yPos + contMTopMm);
       // Clip content to the cell-content area (below the box's top padding)
       // so duplicated content from page 2 (originally above the split point)

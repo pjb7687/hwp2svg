@@ -1,3 +1,4 @@
+import { cellMarginHu } from '../renderer/svg-utils.js';
 import { localName, children, find, findChild } from '../renderer/svg-utils.js';
 import { findDirectTables, findDirectCells } from '../renderer/svg-table.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
@@ -849,19 +850,15 @@ function carryCellBox(tc: Element, td: Element): boolean {
     if (values.every((v, i) => v > 0 || /^0/.test(padding[i]))) {
       const [top, right = top, bottom = top, left = right] = values;
       const margin = findChild(tc, 'cellMargin');
-      // A cell without margins of its own uses the table's; a padding that says the same is no change.
-      const current = margin && tc.getAttribute('hasMargin') === '1'
-        ? ['left', 'right', 'top', 'bottom'].map((side) => Number(margin.getAttribute(side)) || 0)
-        : null;
+      // The margins 한글 applies now (svg-utils.ts cellMarginHu: the cell's own with hasMargin="1", else the table's);
+      // a padding that differs from them is the cell's own margin from now on.
+      const sides = ['left', 'right', 'top', 'bottom'] as const;
+      const current = sides.map((side) => cellMarginHu(tc, side));
       const wanted = [left, right, top, bottom];
-      if (margin && (!current || wanted.some((v, i) => !near(v, current[i])))) {
-        if (!current) {
-          // The renderer shows the cell's own margins whether or not hasMargin says to use them, so only a
-          // difference from what it showed is an edit.
-          const shown = ['left', 'right', 'top', 'bottom'].map((side) => Number(margin.getAttribute(side)) || 0);
-          if (wanted.every((v, i) => near(v, shown[i]))) return changed;
-        }
-        ['left', 'right', 'top', 'bottom'].forEach((side, i) => margin.setAttribute(side, String(wanted[i])));
+      if (margin && wanted.some((v, i) => !near(v, current[i]))) {
+        // A padding printed from the cell's own value (to 0.01 mm) reads back a unit off it: that value stays exact.
+        const own = sides.map((side) => Number(margin.getAttribute(side)));
+        sides.forEach((side, i) => margin.setAttribute(side, String(Number.isFinite(own[i]) && near(wanted[i], own[i]) ? own[i] : wanted[i])));
         tc.setAttribute('hasMargin', '1');
         changed = true;
       }

@@ -304,3 +304,28 @@ export function spacingForChar(cs: { spacing: number; spacingLatin: number }, ch
 export function ratioForChar(cs: { ratio: number; ratioLatin: number }, ch: string): number {
   return isCJK(ch) ? cs.ratio : cs.ratioLatin;
 }
+
+const HWP_MARGIN_SENTINEL = 4294967295;
+/** HWP's "default" cell margin (0xFFFFFFFF in a margin field): 141 HWPUNIT, 0.5 mm. */
+export const HWP_DEFAULT_CELL_MARGIN = 141;
+
+/**
+ * A cell's inner margin on one side, in HWPUNIT, as 한글 applies it: the cell's own (hp:cellMargin, or the flat
+ * margin attributes of older XML) only when the cell says so (hasMargin="1"; 셀 속성 "안 여백 지정"), otherwise its
+ * table's (hp:inMargin, 표 속성 "안 여백"). A cell with no hasMargin attribute at all keeps its own, as before.
+ */
+export function cellMarginHu(cellEl: Element, side: 'left' | 'right' | 'top' | 'bottom'): number {
+  const flat = `margin${side.charAt(0).toUpperCase()}${side.slice(1)}`;
+  const own = (): number => {
+    const el = findChild(cellEl, 'cellMargin');
+    return el ? intAttr(el, side, HWP_MARGIN_SENTINEL) : intAttr(cellEl, flat, HWP_MARGIN_SENTINEL);
+  };
+  let raw = own();
+  if (cellEl.getAttribute('hasMargin') === '0') {
+    let table: Node | null = cellEl.parentNode;
+    while (table && (table as Element).localName !== 'tbl') table = table.parentNode;
+    const inMargin = table ? findChild(table as Element, 'inMargin') : null;
+    if (inMargin) raw = intAttr(inMargin, side, HWP_MARGIN_SENTINEL);
+  }
+  return raw === HWP_MARGIN_SENTINEL ? HWP_DEFAULT_CELL_MARGIN : raw;
+}

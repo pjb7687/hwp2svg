@@ -511,3 +511,63 @@ test('a table too long for its page that shares its line with text stays as it i
     await doc.close();
   }
 });
+
+// ── Cell margins as 한글 applies them ──
+// A cell uses its own margins (hp:cellMargin) only with hasMargin="1" (셀 속성 "안 여백 지정"); otherwise the
+// table's (hp:inMargin). The renderers showed the cell's own regardless, so a form whose table margin differs from
+// its cells' showed other margins in HTML than in 한글, and a .hwpx written back kept 한글's.
+
+/** listTable with the table's margin 1 mm (284) and every cell without margins of its own (hasMargin="0", 0.5 mm). */
+const tableMarginTable = () =>
+  listTable()
+    .replace('<hp:inMargin left="0" right="0" top="0" bottom="0"/>', '<hp:inMargin left="284" right="284" top="284" bottom="284"/>')
+    .replace(/hasMargin="1"/g, 'hasMargin="0"')
+    .replace(/<hp:cellMargin left="0" right="0" top="0" bottom="0"\/>/g, '<hp:cellMargin left="141" right="141" top="141" bottom="141"/>');
+
+test("a cell without margins of its own shows its table's margins, as 한글 does; one with its own shows those", async () => {
+  const doc = await open(sectionXml(tableMarginTable(), { height: 5000 }));
+  try {
+    const pads = [...doc.renderHtml({ full: false }).matchAll(/padding:([\d.]+)mm/g)].map((m) => m[1]);
+    assert.ok(pads.length >= 6);
+    assert.ok(pads.every((p) => p === '1.00'), `table margin expected, got ${pads.join(',')}`);
+  } finally {
+    doc.close?.();
+  }
+  const own = await open(sectionXml(tableMarginTable().replace('hasMargin="0"', 'hasMargin="1"'), { height: 5000 }));
+  try {
+    const pads = [...own.renderHtml({ full: false }).matchAll(/padding:([\d.]+)mm/g)].map((m) => m[1]);
+    assert.equal(pads[0], '0.50', 'the first cell has its own 0.5 mm');
+    assert.ok(pads.slice(1).every((p) => p === '1.00'));
+  } finally {
+    own.close?.();
+  }
+});
+
+test("a padding that differs from the table's margin becomes the cell's own in the .hwpx; the table's margin stays", async () => {
+  const doc = await open(sectionXml(tableMarginTable(), { height: 5000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    // An HTML made when the renderer showed the cells' own 0.5 mm: every td says 0.5 mm, while 한글 applies 1 mm.
+    const edited = html.replace(/padding:[\d.]+mm[^;"]*/g, 'padding:0.50mm 0.50mm 0.50mm 0.50mm');
+    const out = await doc.applyHtml(edited, { lineLayout: 'none' });
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const cells = [...section.matchAll(/<hp:tc [^>]*>[\s\S]*?<\/hp:tc>/g)].map((m) => m[0]);
+    assert.equal(cells.length, 6);
+    for (const c of cells) {
+      assert.match(c, /hasMargin="1"/);
+      assert.match(c, /<hp:cellMargin left="141" right="141" top="141" bottom="141"\/>/);
+    }
+    assert.match(section, /<hp:inMargin left="284" right="284" top="284" bottom="284"\/>/);
+  } finally {
+    doc.close?.();
+  }
+  // The HTML that says the table's own 1 mm is no change: the cells keep using the table's margin.
+  const fresh = await open(sectionXml(tableMarginTable(), { height: 5000 }));
+  try {
+    const same = await fresh.applyHtml(fresh.renderHtml({ full: false }), { lineLayout: 'none' });
+    const kept = await part(same.bytes, 'Contents/section0.xml');
+    assert.equal((kept.match(/hasMargin="1"/g) ?? []).length, 0);
+  } finally {
+    fresh.close?.();
+  }
+});
