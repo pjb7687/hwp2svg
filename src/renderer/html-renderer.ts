@@ -172,6 +172,21 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
     ? pStyle.replace(/^ style="/, ` style="font-size:${hu2mm(firstCs.height).toFixed(2)}mm;`)
     : pStyle;
 
+  // A line in HWP is as tall as the largest character on it, times the line spacing. A browser line is never less
+  // than the paragraph's own font size times its line height (the strut), and a <p> with no size of its own takes
+  // the page's 16px, so every line of smaller text came out taller than 한글 makes it. The paragraph takes the
+  // smallest size its text has instead: the strut then stays inside every line and each line's height is its
+  // characters', as in HWP.
+  const textSizes: number[] = [];
+  for (const run of children(paraEl, 'run')) {
+    if (!children(run, 't').some((t) => (t.textContent || '').length > 0)) continue;
+    const cs = caches.charShapes.get(attr(run, 'charPrIDRef', attr(run, 'charPrId', '')));
+    if (cs && cs.height > 0) textSizes.push(cs.height);
+  }
+  const textStyle = textSizes.length
+    ? pStyle.replace(/^ style="/, ` style="font-size:${hu2mm(Math.min(...textSizes)).toFixed(2)}mm;`)
+    : pStyle;
+
   // Split the paragraph's children into runs of inline content, separated by
   // block-level items (nested tables) that can't sit inside <p>.
   type Chunk =
@@ -245,7 +260,7 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
       const html = blank ? '&#8203;' : chunk.html;
       const prefix = !bulletUsed ? bulletPrefix : '';
       bulletUsed = true;
-      parts.push(`<p${blank && !prefix ? emptyStyle : pStyle}>${prefix}${html}</p>`);
+      parts.push(`<p${blank && !prefix ? emptyStyle : textStyle}>${prefix}${html}</p>`);
     } else {
       // A treat-as-char table follows its paragraph's CENTER/RIGHT alignment.
       parts.push(renderTable(chunk.el, caches, paraShape?.alignment));

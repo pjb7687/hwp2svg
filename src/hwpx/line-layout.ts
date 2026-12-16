@@ -127,7 +127,26 @@ export function dropAllLineLayout(sections: Document[]): void {
 }
 
 /**
+ * 한글's own metrics for a line of characters `sizeHu` tall (the largest on the line, HWPUNIT) at a line spacing
+ * `ratio` (1.6 for 160%), as 한글 itself stores them (measured on the line layouts of real 한글 files): the text
+ * height and the line height are the character size, the baseline 85% of it, and the spacing below the line the
+ * character size times the ratio's excess, so one line follows the next by size + spacing.
+ */
+export function hangulLineMetrics(sizeHu: number, ratio: number): { vertsize: number; textheight: number; baseline: number; spacing: number } {
+  const size = Math.max(0, Math.round(sizeHu));
+  return { vertsize: size, textheight: size, baseline: Math.round(size * 0.85), spacing: Math.max(0, Math.round(size * (ratio - 1))) };
+}
+
+/**
  * Write a paragraph's line layout from a measured block.
+ *
+ * Where each line starts (textpos) and its horizontal extent come from the browser. Its vertical metrics are
+ * 한글's own (hangulLineMetrics): a browser's glyph box is taller than the character size and it has no spacing
+ * below the line, so lines written from it left every paragraph a little short of what 한글 makes of it. The
+ * first line sits at the top of its measured line box and each next one size + spacing below the one before; a
+ * line the browser placed higher than the last (the paragraph went on to a new page) keeps its measured place.
+ * A line much taller than its characters holds an object (a table or picture treated as a character) and keeps
+ * the measured height.
  *
  * `textpos` is written on every lineseg without exception: a lineseg without it crashes 한글.
  */
@@ -136,19 +155,37 @@ export function writeLineLayout(para: Element, block: HwpxBlockLines): void {
   if (!doc) return;
   dropLineLayout(para);
   const array = doc.createElementNS(HP_NS, 'hp:linesegarray');
-  for (const line of block.lines) {
+  const runs = block.style?.runs ?? [];
+  const paraLook = block.style?.para;
+  let previous: { top: number; vertpos: number; next: number } | null = null;
+  block.lines.forEach((line, i) => {
+    const end = i + 1 < block.lines.length ? block.lines[i + 1].start : block.text.length;
+    const on = runs.filter((r) => r.start < Math.max(end, line.start + 1) && r.end > line.start && r.size > 0);
+    const big = on.reduce<HwpxRunLook | null>((a, r) => (!a || r.size > a.size ? r : a), null);
+    const sizePx = big?.size ?? (paraLook?.fontSize || line.textHeight);
+    const ratio = big && big.lineHeight > 0 ? big.lineHeight / big.size : paraLook && paraLook.lineHeight > 0 && paraLook.fontSize > 0 ? paraLook.lineHeight / paraLook.fontSize : 1.6;
+    const metrics = hangulLineMetrics(sizePx * HWPUNIT_PER_PX, ratio);
+    // A line far taller than its characters holds an object treated as a character: its own height stands.
+    if (hu(line.height) > metrics.vertsize * 1.6) {
+      metrics.vertsize = metrics.textheight = hu(line.height);
+      metrics.baseline = Math.round(metrics.vertsize * 0.85);
+    }
+    // The measured top is the glyph box's; the line box starts half the leading above it.
+    const lineBoxTop = hu(line.top) - Math.max(0, Math.round((sizePx * ratio * HWPUNIT_PER_PX - hu(line.height)) / 2));
+    const vertpos = previous && line.top >= previous.top ? previous.next : Math.max(0, lineBoxTop);
+    previous = { top: line.top, vertpos, next: vertpos + metrics.vertsize + metrics.spacing };
     const seg = doc.createElementNS(HP_NS, 'hp:lineseg');
     seg.setAttribute('textpos', String(Math.max(0, Math.round(line.start))));
-    seg.setAttribute('vertpos', String(hu(line.top)));
-    seg.setAttribute('vertsize', String(hu(line.height)));
-    seg.setAttribute('textheight', String(hu(line.textHeight)));
-    seg.setAttribute('baseline', String(hu(line.baseline)));
-    seg.setAttribute('spacing', String(Math.max(0, hu(line.height - line.textHeight))));
+    seg.setAttribute('vertpos', String(vertpos));
+    seg.setAttribute('vertsize', String(metrics.vertsize));
+    seg.setAttribute('textheight', String(metrics.textheight));
+    seg.setAttribute('baseline', String(metrics.baseline));
+    seg.setAttribute('spacing', String(metrics.spacing));
     seg.setAttribute('horzpos', String(hu(line.left)));
     seg.setAttribute('horzsize', String(hu(line.width || block.width)));
     seg.setAttribute('flags', '393216');
     array.appendChild(seg);
-  }
+  });
   para.appendChild(array);
 }
 

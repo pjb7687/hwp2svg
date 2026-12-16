@@ -587,3 +587,82 @@ test('a variation selector after a mark is left out of the .hwpx text, so 한글
     await doc.close();
   }
 });
+
+// ── Line metrics as 한글 stores them ──
+// Measured on the line layouts of real 한글 files: the text height and the line height are the character size, the
+// baseline 85% of it, and the spacing below the line the size times the line spacing's excess (10pt at 160%:
+// 1000, 1000, 850, 600; the next line 1600 below). A browser's glyph box is taller and has no spacing, so lines
+// written from it left each paragraph short of what 한글 makes of it.
+test("an edited paragraph's lines carry 한글's own line metrics; a line holding an object keeps its height", async () => {
+  const { hangulLineMetrics } = await import('../dist/hwpx/line-layout.js');
+  assert.deepEqual(hangulLineMetrics(1000, 1.6), { vertsize: 1000, textheight: 1000, baseline: 850, spacing: 600 });
+  assert.deepEqual(hangulLineMetrics(800, 1.3), { vertsize: 800, textheight: 800, baseline: 680, spacing: 240 });
+  assert.deepEqual(hangulLineMetrics(1100, 1.0), { vertsize: 1100, textheight: 1100, baseline: 935, spacing: 0 });
+
+  const doc = await open(body(textPara('바뀌기 전')));
+  try {
+    const edited = doc.renderHtml({ full: false }).replace('바뀌기 전', '첫째 줄 둘째 줄');
+    // Two lines of 10pt (40/3 px) at 160%: the browser's glyph boxes are 15.6px tall, 21.33px apart.
+    const size = 40 / 3;
+    const measurement = {
+      contentHeight: 40,
+      blocks: [{
+        text: '첫째 줄 둘째 줄',
+        width: 600,
+        lines: [
+          { start: 0, top: 2.87, left: 0, width: 50, height: 15.6, baseline: 12, textHeight: 15.6 },
+          { start: 5, top: 24.2, left: 0, width: 50, height: 15.6, baseline: 12, textHeight: 15.6 }
+        ],
+        style: { runs: [{ ...PLAIN, start: 0, end: 9, size, lineHeight: size * 1.6 }], para: { ...PARA, lineHeight: 16 * 1.6 } }
+      }]
+    };
+    const out = await doc.applyHtml(edited, { measurement });
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const segs = [...section.matchAll(/<hp:lineseg ([^>]*)\/>/g)].map((m) => Object.fromEntries([...m[1].matchAll(/(\w+)="(-?\d+)"/g)].map((a) => [a[1], Number(a[2])])));
+    const written = segs.filter((g) => g.textpos === 0 || g.textpos === 5).slice(-2);
+    assert.equal(written.length, 2);
+    for (const g of written) assert.deepEqual([g.vertsize, g.textheight, g.baseline, g.spacing], [1000, 1000, 850, 600]);
+    // The first line at the top of its line box (the glyph box less half the leading), the next one 1600 below.
+    assert.equal(written[0].vertpos, 0);
+    assert.equal(written[1].vertpos - written[0].vertpos, 1600);
+  } finally {
+    await doc.close();
+  }
+});
+
+// ── Line boxes as 한글 makes them ──
+// A browser line is never less than its paragraph's own size times the line height, and a <p> with no size takes the
+// page's 16px: every line of smaller text was taller than in 한글 (measured on 한글's own files: 8pt at 130% in a cell
+// came out 595 HWPUNIT taller a line). The paragraph takes the smallest size its text has.
+test("a paragraph takes its text's smallest size, so the browser's lines are as tall as 한글's", async () => {
+  const doc = await open(body(textPara('작은 글씨')));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const p = /<p style="([^"]*)">((?:(?!<\/p>)[\s\S])*작은 글씨[\s\S]*?)<\/p>/.exec(html);
+    assert.ok(p, 'the paragraph is rendered');
+    const span = /font-size:([0-9.]+mm)/.exec(p[2])[1];
+    assert.match(p[1], new RegExp(`^font-size:${span.replace('.', '\\.')};`));
+    // The renderer's own output needs nothing more.
+    const { withHangulLineBoxes } = await import('../dist/index.js');
+    assert.equal(withHangulLineBoxes(html).changed, 0);
+  } finally {
+    await doc.close();
+  }
+});
+
+test('HTML rendered before that gets the size added, and only where its text is all in sized spans', async () => {
+  const { withHangulLineBoxes } = await import('../dist/index.js');
+  const old = '<p style="margin:0;line-height:1.30"><span class="hwp-bullet">-&nbsp;</span><span style="font-size:3.88mm;font-family:a">큰</span><span style="font-size:8pt">작은</span><br/></p>';
+  const fixed = withHangulLineBoxes(old);
+  assert.equal(fixed.changed, 1);
+  assert.match(fixed.html, /^<p style="font-size:2\.82mm;margin:0;line-height:1\.30">/);
+  assert.ok(fixed.html.endsWith('<span style="font-size:8pt">작은</span><br/></p>'), 'the text is untouched');
+  // Text of the paragraph's own, a size already stated, no line height, no sized text: left as they are.
+  for (const html of [
+    '<p style="margin:0;line-height:1.30">맨 글자<span style="font-size:3mm">a</span></p>',
+    '<p style="font-size:4mm;line-height:1.30"><span style="font-size:3mm">a</span></p>',
+    '<p style="margin:0"><span style="font-size:3mm">a</span></p>',
+    '<p style="line-height:1.6"><span style="font-size:3mm"><b>a</b></span></p>',
+    '<p style="line-height:1.6">&#8203;</p>'
+  ]) assert.deepEqual(withHangulLineBoxes(html), { html, changed: 0 }, html);
+});

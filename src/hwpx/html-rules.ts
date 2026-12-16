@@ -228,3 +228,43 @@ export function normalizeHtml(html: string): { html: string; changed: number } {
   }
   return { html: out, changed };
 }
+
+const MM_PER = { mm: 1, pt: 25.4 / 72, px: 25.4 / 96 } as const;
+
+/**
+ * Lay a document's lines out as 한글 does: give a paragraph the smallest size its text has.
+ *
+ * A line in HWP is as tall as the largest character on it times the line spacing. A browser line is never less than
+ * the paragraph's own font size times its line height, and a <p> with no size of its own takes the page's 16px, so
+ * every line of text smaller than that came out taller in the browser than in 한글. The renderer now writes the
+ * size (html-renderer.ts renderParagraph); this does the same for HTML rendered before it, or written by hand.
+ *
+ * Only a paragraph that has a line height and whose text is all in spans of a stated size is touched: text of its
+ * own would take the paragraph's size, and then the size is not ours to choose. Nothing changes what a character
+ * looks like, only how tall the browser makes a line around it.
+ */
+export function withHangulLineBoxes(html: string): { html: string; changed: number } {
+  let changed = 0;
+  const sized = /<span\b[^>]*\bstyle\s*=\s*"[^"]*?\bfont-size\s*:\s*([0-9.]+)(mm|pt|px)\b[^"]*"[^>]*>([^<]*)<\/span>/gi;
+  const out = html.replace(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi, (whole, attrs: string, inner: string) => {
+    const style = /\bstyle\s*=\s*"([^"]*)"/i.exec(attrs);
+    if (!style || /(?:^|;)\s*font-size\s*:/i.test(style[1]) || !/(?:^|;)\s*line-height\s*:/i.test(style[1])) return whole;
+    const sizes: number[] = [];
+    const rest = inner.replace(sized, (_span, value: string, unit: keyof typeof MM_PER, text: string) => {
+      const mm = Number(value) * MM_PER[unit.toLowerCase() as keyof typeof MM_PER];
+      if (mm > 0 && text.replace(/&#8203;|​/g, '').length > 0) sizes.push(mm);
+      return '';
+    });
+    // What is left may only be the bullet the renderer prefixes, line breaks and spacing.
+    const bare = rest
+      .replace(/<span\b[^>]*\bclass\s*=\s*"[^"]*\bhwp-bullet\b[^"]*"[^>]*>[^<]*<\/span>/gi, '')
+      .replace(/<br\s*\/?>/gi, '')
+      .replace(/&nbsp;|&#160;|&#8203;|​/g, '')
+      .trim();
+    if (!sizes.length || bare.length) return whole;
+    changed++;
+    const size = `font-size:${Math.min(...sizes).toFixed(2)}mm;`;
+    return `<p${attrs.replace(style[0], `style="${size}${style[1]}"`)}>${inner}</p>`;
+  });
+  return { html: out, changed };
+}
