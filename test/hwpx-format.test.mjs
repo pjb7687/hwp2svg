@@ -702,3 +702,68 @@ test("a paragraph's spacing is padding, so a browser adds the two around a break
     '<p style="margin-top:2mm;padding-top:1mm">a</p>'
   ]) assert.deepEqual(withHangulLineBoxes(html), { html, changed: 0 }, html);
 });
+
+// ── Line breaks where 한글 reads them ──
+// 한글 writes a line break inside the <hp:t> it breaks (mixed content) and ignores one standing beside it in the run:
+// written that way, a reference list typed one entry per line ran on as one line in 한글.
+test('a line break in the edit is written inside its <hp:t>, as 한글 writes and reads it', async () => {
+  const doc = await open(body(textPara('참고문헌')));
+  try {
+    const edited = doc.renderHtml({ full: false }).replace('참고문헌', '참고문헌<br/>[1] 첫째<br/>[2] 둘째');
+    const out = await doc.applyHtml(edited, { lineLayout: 'none' });
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.match(section, /<hp:t>참고문헌<hp:lineBreak\/>\[1\] 첫째<hp:lineBreak\/>\[2\] 둘째<\/hp:t>/);
+    assert.ok(!/<\/hp:t>\s*<hp:lineBreak\/>|<hp:run[^>]*>\s*<hp:lineBreak\/>/.test(section), 'no line break outside an <hp:t>');
+    const { HwpxDocument } = await import('../dist/index.js');
+    const back = await HwpxDocument.open(out.bytes.slice().buffer, `format-back-${n++}`);
+    try {
+      assert.match(back.renderHtml({ full: false }), /참고문헌<\/span><br\/><span[^>]*>\[1\] 첫째<\/span><br\/><span[^>]*>\[2\] 둘째/);
+    } finally {
+      await back.close();
+    }
+  } finally {
+    await doc.close();
+  }
+});
+
+test("a line break 한글 wrote inside an <hp:t> is shown, and an edit elsewhere keeps it", async () => {
+  const doc = await open(body(textPara('위줄아래줄'), textPara('다른 문단')).replace('위줄아래줄', '위줄<hp:lineBreak/>아래줄'));
+  try {
+    const html = doc.renderHtml({ full: false });
+    assert.match(html, /위줄<\/span><br\/><span[^>]*>아래줄/);
+    const out = await doc.applyHtml(html.replace('다른 문단', '바뀐 문단'), { lineLayout: 'none' });
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    assert.match(section, /<hp:t>위줄<hp:lineBreak\/>아래줄<\/hp:t>/);
+    assert.match(section, /바뀐 문단/);
+  } finally {
+    await doc.close();
+  }
+});
+
+// HTML rendered before in-text breaks were read has none of them: a paragraph that differs from its original only by
+// those breaks is the original, and keeps them. HTML that carries the mark had them, so a removed one was an edit.
+test("HTML rendered before in-text breaks were read keeps 한글's breaks; a break removed from marked HTML is removed", async () => {
+  const xml = body(textPara('위줄아래줄'), textPara('다른 문단')).replace('위줄아래줄', '위줄<hp:lineBreak/>아래줄');
+  const doc = await open(xml);
+  try {
+    const full = doc.renderHtml();
+    assert.ok(full.includes('<meta name="hwp-line-breaks" content="in-text">'), 'the renderer marks its HTML');
+    const unbroken = (html) => html.replace(/위줄<\/span><br\/><span[^>]*>아래줄/, (m) => m.replace(/<\/span><br\/><span[^>]*>/, ''));
+    // As an older rendering had it: no break, no mark; another paragraph edited.
+    const legacy = unbroken(full).replace('<meta name="hwp-line-breaks" content="in-text">', '').replace('다른 문단', '바뀐 문단');
+    assert.ok(!/위줄<\/span><br\/>/.test(legacy));
+    const kept = await part((await doc.applyHtml(legacy, { lineLayout: 'none' })).bytes, 'Contents/section0.xml');
+    assert.match(kept, /<hp:t>위줄<hp:lineBreak\/>아래줄<\/hp:t>/);
+    assert.match(kept, /바뀐 문단/);
+  } finally {
+    await doc.close();
+  }
+  const again = await open(xml);
+  try {
+    const removed = await part((await again.applyHtml(again.renderHtml().replace(/위줄<\/span><br\/><span[^>]*>아래줄/, (m) => m.replace(/<\/span><br\/><span[^>]*>/, '')), { lineLayout: 'none' })).bytes, 'Contents/section0.xml');
+    assert.match(removed, /위줄아래줄/);
+    assert.ok(!removed.includes('<hp:lineBreak/>'));
+  } finally {
+    await again.close();
+  }
+});

@@ -6,8 +6,7 @@ import { svgGradation } from './gradient.js';
 import type { Caches, ParaShapeInfo, PageDims, LayoutItem } from './svg-types.js';
 import {
   hu2mm, escapeXml, attr, intAttr, children, find,
-  isCJK, fontForChar, spacingForChar, fontFamilyWithFallback, wrapText, estimateTextWidth, binDataHref,
-} from './svg-utils.js';
+  isCJK, fontForChar, spacingForChar, fontFamilyWithFallback, wrapText, estimateTextWidth, binDataHref, hwpxTextOf } from './svg-utils.js';
 import { findDirectTables, renderTableEl, renderTableWithPageBreaks } from './svg-table.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
 
@@ -24,8 +23,12 @@ export function collectRuns(paraEl: Element): RunInfo[] {
     if (ln === 'run') {
       const charPrIdRef = attr(child, 'charPrIDRef', attr(child, 'charPrId', ''));
       let text = '';
-      for (const tEl of children(child, 't')) {
-        text += tEl.textContent || '';
+      // A line break inside an <hp:t> (where 한글 writes it) or beside one in the run is a line break; a tab reads
+      // as nothing here, as it always has.
+      for (const node of Array.from(child.children)) {
+        const name = localName(node);
+        if (name === 't') text += hwpxTextOf(node).replace(/\t/g, '');
+        else if (name === 'lineBreak') text += '\n';
       }
       if (text) runs.push({ text, charPrId: charPrIdRef });
     } else if (ln === 'lineBreak') {

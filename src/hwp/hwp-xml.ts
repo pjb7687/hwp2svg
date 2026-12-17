@@ -436,7 +436,8 @@ export function generateHeaderXml(info: DocInfoData, pictures: string[] = []): s
 function generateRunXml(run: TextRunInfo, indent: string): string {
   const text = run.text.replace(/\t/g, ' ');
   if (!text || text === '\n') {
-    if (run.text === '\n') return `${indent}<hp:lineBreak/>`;
+    // Inside an <hp:t>, where 한글 reads it: a <hp:lineBreak/> straight in the paragraph is ignored.
+    if (run.text === '\n') return `${indent}<hp:run charPrIDRef="${run.charPrId}"><hp:t><hp:lineBreak/></hp:t></hp:run>`;
     return '';
   }
   return `${indent}<hp:run charPrIDRef="${run.charPrId}"><hp:t>${escapeXml(text)}</hp:t></hp:run>`;

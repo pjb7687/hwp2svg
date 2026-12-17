@@ -1,5 +1,5 @@
 import { cellMarginHu } from '../renderer/svg-utils.js';
-import { localName, children, find, findChild } from '../renderer/svg-utils.js';
+import { localName, children, find, findChild, hwpxTextOf } from '../renderer/svg-utils.js';
 import { findDirectTables, findDirectCells } from '../renderer/svg-table.js';
 import { mapPuaStringToUnicode } from '../hwp/hwp-section.js';
 import { HP_NS, BLOCK_TAGS as BLOCK_LIST, TRANSPARENT_TAGS, SKIPPED_TAGS, type HwpxBlockLines, type HwpxBlockStyle, type HwpxMeasurement } from './line-layout.js';
@@ -128,7 +128,7 @@ export function owpmlParagraph(para: Element): OwpBlock[] {
       for (const node of Array.from(child.children)) {
         const name = ln(node);
         if (name === 't') {
-          const text = mapPuaStringToUnicode(node.textContent || '');
+          const text = mapPuaStringToUnicode(hwpxTextOf(node));
           if (text) buffer.push({ run: child, node, text, picture: false });
         } else if (name === 'lineBreak') buffer.push({ run: child, node, text: '\n', picture: false });
         else if (name === 'tab') buffer.push({ run: child, node, text: '\t', picture: false });
@@ -429,20 +429,21 @@ function element(doc: Document, name: string): Element {
   return doc.createElementNS(HP_NS, `hp:${name}`);
 }
 
-/** The nodes `text` becomes inside a run: text, with a line break or a tab of its own for each. */
+/**
+ * The nodes `text` becomes inside a run: one <hp:t>, with a line break or a tab written inside it where the text has
+ * one. That is where 한글 writes them and where it reads them: a <hp:lineBreak/> beside the <hp:t> instead, directly
+ * in the run, is ignored, and the lines it should have broken run on.
+ */
 function textNodes(doc: Document, text: string): Node[] {
-  const out: Node[] = [];
+  if (!text) return [];
+  const t = element(doc, 't');
   for (const piece of text.split(/(\n|\t)/)) {
     if (!piece) continue;
-    if (piece === '\n') out.push(element(doc, 'lineBreak'));
-    else if (piece === '\t') out.push(element(doc, 'tab'));
-    else {
-      const t = element(doc, 't');
-      t.appendChild(doc.createTextNode(piece));
-      out.push(t);
-    }
+    if (piece === '\n') t.appendChild(element(doc, 'lineBreak'));
+    else if (piece === '\t') t.appendChild(element(doc, 'tab'));
+    else t.appendChild(doc.createTextNode(piece));
   }
-  return out;
+  return [t];
 }
 
 /**
@@ -539,6 +540,40 @@ export interface Carry {
   objectIds?: { next: number };
   /** Every table of the sections' own flow with the edited table it now holds, for how it may break across pages. */
   flowTables?: Array<{ tbl: Element; para: Element; block: TableBlock }>;
+  /**
+   * The HTML was rendered before line breaks inside an <hp:t> were read (no RENDERED_BREAKS mark): a paragraph that
+   * reads as its original less those breaks is the original, not an edit that removed them.
+   */
+  legacyBreaks?: boolean;
+}
+
+/** Marks HTML rendered with the line breaks 한글 writes inside an <hp:t>; HTML without it was rendered without them. */
+export const RENDERED_BREAKS = '<meta name="hwp-line-breaks" content="in-text">';
+
+/**
+ * Put back the line breaks an older rendering left out of `b`: 한글's own, written inside an <hp:t>, which the renderer
+ * once read as no text. Only when that is the whole difference; the edited block's character offsets move with them.
+ */
+function restoreInnerBreaks(a: OwpParaBlock, b: ParaBlock): boolean {
+  const removed: number[] = [];
+  let at = 0;
+  for (const part of a.parts) {
+    if (!part.picture && ln(part.node) === 't')
+      for (let i = 0; i < part.text.length; i++) if (part.text[i] === '\n') removed.push(at + i);
+    at += part.text.length;
+  }
+  if (!removed.length) return false;
+  const without = [...a.text].filter((_, i) => !removed.includes(i)).join('');
+  if (without !== b.text) return false;
+  // An offset into the text without the breaks, as an offset into the text with them.
+  const shift = (offset: number) => {
+    let out = offset;
+    for (const r of removed) if (r <= out) out++;
+    return out;
+  };
+  b.text = a.text;
+  if (b.style) b.style = { ...b.style, runs: b.style.runs.map((r) => ({ ...r, start: shift(r.start), end: shift(r.end) })) };
+  return true;
 }
 
 /**
@@ -604,6 +639,7 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
     out.paragraphs.push({ para: a.para, chunk: a.chunkIndex, chunks: a.chunkCount, block: b });
     breakAt(a.para, a.chunkIndex, b);
     if (a.text === b.text) continue;
+    if (out.legacyBreaks && restoreInnerBreaks(a, b)) continue;
     // Text beside a table in one paragraph is written among its own runs; with none of those there is no place
     // in the paragraph that is this text's rather than the table's.
     if (a.chunkCount > 1 && !a.parts.some((p) => !p.picture)) {

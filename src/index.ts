@@ -6,7 +6,7 @@ export { registerFont, clearFonts } from './renderer/svg-renderer.js';
 export { renderToHtml, type HtmlOptions } from './renderer/html-renderer.js';
 import * as fs from './fs/idb-fs.js';
 import { packageHwpx, hwpxEntries, hwpxPackageFaults, unregisteredBinData } from './hwpx/package.js';
-import { allTables, attachMeasurement, carry, nextObjectId, compareBlocks, flatParagraphs, htmlBlocks, htmlRoot, owpmlBlocks, type Carry, type HwpxApplied, type HwpxGap } from './hwpx/html-apply.js';
+import { allTables, attachMeasurement, carry, nextObjectId, compareBlocks, flatParagraphs, htmlBlocks, htmlRoot, owpmlBlocks, RENDERED_BREAKS, type Carry, type HwpxApplied, type HwpxGap } from './hwpx/html-apply.js';
 import { ShapeBook, carryFormatting } from './hwpx/format-apply.js';
 import { releaseTable, tablesPastThePage } from './hwpx/table-flow.js';
 import { getPageDims } from './renderer/svg-cache.js';
@@ -191,6 +191,8 @@ export class HwpxDocument {
       objectIds: { next: nextObjectId(roots) },
       flowTables: []
     };
+    // HTML rendered before the renderer read 한글's in-text line breaks keeps them as they are (html-apply.ts).
+    out.legacyBreaks = !html.includes(RENDERED_BREAKS);
     const root = htmlRoot(html);
     const edited = htmlBlocks(root);
     attachMeasurement(edited, root, options.measurement);

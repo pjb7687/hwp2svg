@@ -11,7 +11,7 @@ import { cssGradation, gradationOf } from './gradient.js';
 import type { HwpxDom } from '../hwpx/loader.js';
 import type { Caches, CharShapeInfo, ParaShapeInfo, BorderFillInfo } from './svg-types.js';
 import {
-  hu2mm, attr, intAttr, find, findChild, children, localName,
+  hu2mm, attr, intAttr, find, findChild, children, localName, hwpxTextOf,
   fontFamilyWithFallback, isCJK, binDataHref, binDataItemId,
   cellMarginHu,
 } from './svg-utils.js';
@@ -74,6 +74,8 @@ export function renderToHtml(dom: HwpxDom, options: HtmlOptions = {}): string {
     `<head>`,
     `<meta charset="UTF-8">`,
     `<meta name="generator" content="hwp-to-svg (hwp2html)">`,
+    // Line breaks 한글 wrote inside an <hp:t> are in this rendering (hwpx/html-apply.ts RENDERED_BREAKS).
+    `<meta name="hwp-line-breaks" content="in-text">`,
     `<title>${escapeHtml(title)}</title>`,
     `<style>${defaultCss(paperCss, className)}</style>`,
     `</head>`,
@@ -179,7 +181,7 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
   // characters', as in HWP.
   const textSizes: number[] = [];
   for (const run of children(paraEl, 'run')) {
-    if (!children(run, 't').some((t) => (t.textContent || '').length > 0)) continue;
+    if (!children(run, 't').some((t) => hwpxTextOf(t).replace(/\n/g, '').length > 0)) continue;
     const cs = caches.charShapes.get(attr(run, 'charPrIDRef', attr(run, 'charPrId', '')));
     if (cs && cs.height > 0) textSizes.push(cs.height);
   }
@@ -210,11 +212,15 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
       for (const gchild of Array.from(child.children)) {
         const gln = localName(gchild);
         if (gln === 't') {
-          const text = mapPuaStringToUnicode(gchild.textContent || '');
+          // 한글 writes a line break and a tab inside the <hp:t> they belong to.
+          const text = mapPuaStringToUnicode(hwpxTextOf(gchild));
           if (text) {
             const charPrIdRef = attr(child, 'charPrIDRef', attr(child, 'charPrId', ''));
             const cs = charPrIdRef ? caches.charShapes.get(charPrIdRef) : undefined;
-            inlineBuf.push(renderTextRun(text, cs, caches));
+            text.split('\n').forEach((line, i) => {
+              if (i) inlineBuf.push('<br/>');
+              if (line) inlineBuf.push(renderTextRun(line, cs, caches));
+            });
           }
         } else if (gln === 'lineBreak') {
           inlineBuf.push('<br/>');

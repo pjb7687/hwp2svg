@@ -329,3 +329,21 @@ export function cellMarginHu(cellEl: Element, side: 'left' | 'right' | 'top' | '
   }
   return raw === HWP_MARGIN_SENTINEL ? HWP_DEFAULT_CELL_MARGIN : raw;
 }
+
+/**
+ * The text of one <hp:t> as 한글 writes it: its characters, with a line break or a tab written inside it (mixed
+ * content, where 한글 puts them) read as "\n" and "\t". Any other mark inside (a highlighter's start or end, a title
+ * mark) is no text. The characters come back as stored: a caller maps private-use characters itself.
+ */
+export function hwpxTextOf(t: Element): string {
+  let out = '';
+  for (let n = t.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 3 || n.nodeType === 4) out += n.nodeValue ?? '';
+    else if (n.nodeType === 1) {
+      const name = localName(n as Element);
+      if (name === 'lineBreak') out += '\n';
+      else if (name === 'tab') out += '\t';
+    }
+  }
+  return out;
+}
