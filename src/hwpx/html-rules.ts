@@ -363,7 +363,18 @@ export function withHangulCellBorders(html: string): { html: string; changed: nu
       };
       const own = SIDES.some((side) => cell.border[side]);
       if (!own && !SIDES.some((side) => draw[side])) continue;
-      const vars = SIDES.filter((side) => draw[side]).flatMap((side) => [`--hwp-b${side[0]}:${draw[side]}`, `--hwp-b${side[0]}w:${mm(draw[side]).toFixed(2)}mm`]);
+      // A double line as 한글 draws it: two thin lines over 5/3 of the border's width (as the SVG renderer draws it),
+      // and never under the 3px a browser needs to show two lines at all; below that it drew one thick line. Drawn
+      // over the cells, the width takes no room.
+      const drawn = (value: string) => {
+        if (!/\bdouble\b/i.test(value)) return { value, width: `${mm(value).toFixed(2)}mm` };
+        const width = `max(${((mm(value) * 5) / 3).toFixed(2)}mm,3px)`;
+        return { value: value.replace(/^[0-9.]+(?:mm|pt|px)\b/, width), width };
+      };
+      const vars = SIDES.filter((side) => draw[side]).flatMap((side) => {
+        const d = drawn(draw[side]!);
+        return [`--hwp-b${side[0]}:${d.value}`, `--hwp-b${side[0]}w:${d.width}`];
+      });
       const style = /\bstyle\s*=\s*"([^"]*)"/i.exec(cell.attrs);
       const css = [...(style ? [style[1].replace(/;?\s*$/, '')] : []), '--hwp-cell:1', ...vars].filter(Boolean).join(';');
       const attrs = style ? cell.attrs.replace(style[0], () => `style="${css}"`) : `${cell.attrs} style="${css}"`;

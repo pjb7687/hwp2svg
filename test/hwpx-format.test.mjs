@@ -820,3 +820,13 @@ test('cell borders are drawn over the cells, each line once, a shared edge the h
   assert.match(out.html, /<style id="hwp-cell-borders">\[style\*="--hwp-cell"\]\{position:relative;border-style:none!important\}/);
   assert.deepEqual(withHangulCellBorders(out.html), { html: out.html, changed: 0 });
 });
+
+// 한글's double border (0.5mm, 0.7mm in real forms) is under the 3px a browser needs to draw two lines, so the HTML
+// showed one thick line. Drawn over the cells it takes no room, so it is drawn at 한글's span, never under 3px.
+test("a double border is drawn as two lines, at 한글's span and never under 3px", async () => {
+  const { withHangulCellBorders } = await import('../dist/index.js');
+  const html = '<table><tr><td style="border-top:0.5mm double #000000;border-left:0.12mm solid #000000;border-bottom:0.12mm solid #000000;border-right:0.12mm solid #000000">a</td></tr></table>';
+  const style = /style="([^"]*)"/.exec(withHangulCellBorders(html).html.slice(withHangulCellBorders(html).html.indexOf('<td')))[1];
+  assert.match(style, /--hwp-bt:max\(0\.83mm,3px\) double #000000;--hwp-btw:max\(0\.83mm,3px\)/);
+  assert.match(style, /--hwp-bl:0\.12mm solid #000000;--hwp-blw:0\.12mm/);
+});

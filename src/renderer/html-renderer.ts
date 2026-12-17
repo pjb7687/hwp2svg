@@ -640,8 +640,14 @@ function mapBorderStyle(type: string): string {
     case 'DASHED':
     case 'DASH': return 'dashed';
     case 'DOT': return 'dotted';
+    // 한글's two- and three-line borders (thin-thin, thin-thick, thick-thin, thin-thick-thin): CSS has one double.
     case 'DOUBLE':
-    case 'DOUBLE_SLIM': return 'double';
+    case 'DOUBLE_SLIM':
+    case 'SLIM_THICK':
+    case 'THICK_SLIM':
+    case 'SLIM_THICK_SLIM': return 'double';
+    case 'LONG_DASH': return 'dashed';
+    case 'CIRCLE': return 'dotted';
     case 'DASH_DOT':
     case 'DASH_DOT_DOT': return 'dashed';
     default: return 'solid';
