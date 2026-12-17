@@ -767,3 +767,18 @@ test("HTML rendered before in-text breaks were read keeps 한글's breaks; a bre
     await again.close();
   }
 });
+
+// A paragraph's last line break opens an empty line in 한글; a browser drops a <br> that ends its block. The renderer
+// keeps the line with a zero-width space, which is no text: the paragraph reads the same and writes back unchanged.
+test("a paragraph's last line break keeps its empty line in the HTML, and the document writes back unchanged", async () => {
+  const doc = await open(body(textPara('끝줄바꿈'), textPara('다음')).replace('끝줄바꿈', '끝줄바꿈<hp:lineBreak/>'));
+  try {
+    const html = doc.renderHtml({ full: false });
+    assert.match(html, /끝줄바꿈<\/span><br\/>&#8203;<\/p>/);
+    const out = await doc.applyHtml(html, { lineLayout: 'none' });
+    assert.equal(out.applied.changed, 0);
+    assert.match(await part(out.bytes, 'Contents/section0.xml'), /<hp:t>끝줄바꿈<hp:lineBreak\/><\/hp:t>/);
+  } finally {
+    await doc.close();
+  }
+});

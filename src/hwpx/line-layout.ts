@@ -272,6 +272,7 @@ const lookOf = (el) => {
   return look;
 };
 const range = document.createRange();
+const glyphBox = (rects) => { let best = null; for (const r of rects) if (r.height && (!best || r.width >= best.width)) best = r; return best; };
 const out = [];
 const root = document.querySelector('article') || document.body;
 const rootStyle = getComputedStyle(root);
@@ -281,6 +282,7 @@ const measure = (block) => {
   const items = charsOf(block);
   const lines = [];
   const runs = [];
+  let previous = null;
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
     const el = it.index < 0 ? it.node : it.node.parentElement;
@@ -288,12 +290,20 @@ const measure = (block) => {
     const last = runs.length ? runs[runs.length - 1] : null;
     if (last && last.look === look) last.end = i + 1;
     else runs.push({ start: i, end: i + 1, look });
+    // A character where a line wraps has two boxes, an empty one at the end of the line and its glyph on the next;
+    // their union spans both lines and every character after it was counted on the first. Its glyph is its widest
+    // box. A <br> is a box of its own on the line it ends, an empty line included.
     let rect;
-    if (it.index < 0) rect = it.node.getBoundingClientRect();
-    else { range.setStart(it.node, it.index); range.setEnd(it.node, it.index + 1); rect = range.getBoundingClientRect(); }
+    if (it.index < 0) { range.selectNode(it.node); rect = glyphBox(range.getClientRects()) || it.node.getBoundingClientRect(); }
+    else { range.setStart(it.node, it.index); range.setEnd(it.node, it.index + 1); rect = glyphBox(range.getClientRects()) || range.getBoundingClientRect(); }
     if (!rect.height) continue;
     const current = lines.length ? lines[lines.length - 1] : null;
-    if (current && rect.top < current.bottom - 0.5 && rect.bottom > current.top + 0.5) {
+    // A glyph's box is taller than a tight line (1.45em of font box at 130% line height), so the boxes of two
+    // lines overlap and overlap says nothing. Text runs left to right: a box no further right than the one before
+    // it and lower down starts a new line, a wrapped one, one after a <br> or an empty one.
+    const wrapped = previous && rect.left <= previous.left + 0.5 && rect.top > previous.top + 1;
+    previous = rect;
+    if (current && !wrapped && rect.top < current.bottom - 0.5 && rect.bottom > current.top + 0.5) {
       current.top = Math.min(current.top, rect.top);
       current.bottom = Math.max(current.bottom, rect.bottom);
       current.left = Math.min(current.left, rect.left);
@@ -304,6 +314,11 @@ const measure = (block) => {
   const box = block.getBoundingClientRect();
   const s = getComputedStyle(block);
   const fontPx = num(s.fontSize);
+  // A last line break opens an empty line of its own (as in 한글): below the last line, with no characters on it.
+  const lastLine = lines.length ? lines[lines.length - 1] : null;
+  const contentBottom = box.bottom - num(s.paddingBottom) - num(s.borderBottomWidth);
+  if (lastLine && items.length && items[items.length - 1].ch === '\n' && contentBottom > lastLine.bottom + 1)
+    lines.push({ start: items.length, top: lastLine.bottom, bottom: contentBottom, left: lastLine.left, right: lastLine.left });
   if (!lines.length) lines.push({ start: 0, top: box.top, bottom: box.top + (box.height || fontPx), left: box.left, right: box.left });
   out.push({
     text: items.map((it) => it.ch).join(''),

@@ -263,7 +263,9 @@ function renderParagraph(paraEl: Element, caches: Caches): string[] {
   for (const chunk of chunks) {
     if (chunk.kind === 'inline') {
       const blank = !chunk.html.trim();
-      const html = blank ? '&#8203;' : chunk.html;
+      // 한글 shows the empty line a paragraph's last line break opens; a browser drops a <br> that ends its block.
+      // A zero-width space after it keeps the line, and is no text on either side (MEASURE_SCRIPT, htmlText).
+      const html = blank ? '&#8203;' : /<br\/>\s*$/.test(chunk.html) ? `${chunk.html}&#8203;` : chunk.html;
       const prefix = !bulletUsed ? bulletPrefix : '';
       bulletUsed = true;
       parts.push(`<p${blank && !prefix ? emptyStyle : textStyle}>${prefix}${html}</p>`);
