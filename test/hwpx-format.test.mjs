@@ -830,3 +830,42 @@ test("a double border is drawn as two lines, at 한글's span and never under 3p
   assert.match(style, /--hwp-bt:max\(0\.83mm,3px\) double #000000;--hwp-btw:max\(0\.83mm,3px\)/);
   assert.match(style, /--hwp-bl:0\.12mm solid #000000;--hwp-blw:0\.12mm/);
 });
+
+// A table the edit added whose grid the original has no table of was left out of the .hwpx (a 4-row table under a
+// form's 2-column ones). It is built cell by cell in the look of the original's nearest table.
+test('a table the edit added in a grid the original does not have is built, its cells, spans and widths as stated', async () => {
+  const doc = await open(sectionXml(listTable(), { height: 5000 }));
+  try {
+    const html = doc.renderHtml({ full: false });
+    const added =
+      '<table style="border-collapse:collapse"><colgroup><col style="width:20mm"/><col style="width:30mm"/><col style="width:40mm"/></colgroup>' +
+      '<tr><td>구분</td><td>내용</td><td>비고</td></tr>' +
+      '<tr><td rowspan="2">가</td><td>하나</td><td>A</td></tr>' +
+      '<tr><td>둘</td><td>B</td></tr>' +
+      '<tr><td>나</td><td colspan="2">셋 넷</td></tr></table>';
+    const out = await doc.applyHtml(`${html}${added}`, { lineLayout: 'none' });
+    assert.equal(out.applied.tablesAdded, 1);
+    assert.ok(!out.gaps.some((g) => g.kind === 'table'), JSON.stringify(out.gaps));
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const built = section.slice(section.lastIndexOf('<hp:tbl ', section.indexOf('구분')), section.indexOf('</hp:tbl>', section.indexOf('셋 넷')));
+    assert.match(built, /rowCnt="4"/);
+    assert.match(built, /colCnt="3"/);
+    for (const text of ['구분', '내용', '비고', '가', '하나', '둘', 'B', '셋 넷']) assert.ok(built.includes(`>${text}<`), text);
+    // The merged cells and the stated widths (20/30/40 mm: 5669/8504/11339 HWPUNIT).
+    assert.match(built, /<hp:cellAddr colAddr="0" rowAddr="1"\/><hp:cellSpan colSpan="1" rowSpan="2"\/>/);
+    assert.match(built, /<hp:cellAddr colAddr="1" rowAddr="2"\/>/, 'the cell after a merged one sits in the next column');
+    assert.match(built, /<hp:cellAddr colAddr="1" rowAddr="3"\/><hp:cellSpan colSpan="2" rowSpan="1"\/><hp:cellSz width="19843"/);
+    // It opens again, and reads back as the edit wrote it.
+    const { HwpxDocument } = await import('../dist/index.js');
+    const back = await HwpxDocument.open(out.bytes.slice().buffer, `format-back-${n++}`);
+    try {
+      const rendered = back.renderHtml({ full: false });
+      assert.equal((rendered.match(/<table/g) ?? []).length, 2);
+      assert.match(rendered, /rowspan="2"[^>]*>[\s\S]*?가/);
+    } finally {
+      await back.close();
+    }
+  } finally {
+    await doc.close();
+  }
+});

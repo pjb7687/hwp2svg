@@ -203,6 +203,30 @@ export function htmlBlocks(container: Element, breaks: { pending: boolean } = { 
     breaks.pending = false;
     out.push(block);
   };
+  // Text and inline elements standing in the container itself (a cell written as <td>합계 <b>3,000</b>원</td>) are
+  // one paragraph, as a browser shows them, not dropped or split element by element: wrapped in a <p> of their own.
+  const isInline = (node: Node) =>
+    node.nodeType === 3 ||
+    (node.nodeType === 1 && !['table'].includes((node as Element).tagName.toLowerCase()) && !BLOCK_TAGS.has((node as Element).tagName.toLowerCase()) && !TRANSPARENT.has((node as Element).tagName.toLowerCase()) && !SKIPPED.has((node as Element).tagName.toLowerCase()));
+  const hasLooseText = Array.from(container.childNodes).some((n) => n.nodeType === 3 && (n.nodeValue ?? '').trim());
+  if (hasLooseText && container.ownerDocument) {
+    const doc = container.ownerDocument;
+    let run: Node[] = [];
+    const wrap = () => {
+      const meaningful = run.some((n) => (n.nodeType === 3 ? (n.nodeValue ?? '').trim() : true));
+      if (meaningful) {
+        const p = doc.createElement('p');
+        container.insertBefore(p, run[0]);
+        for (const n of run) p.appendChild(n);
+      }
+      run = [];
+    };
+    for (const node of Array.from(container.childNodes)) {
+      if (isInline(node)) run.push(node);
+      else if (run.length) wrap();
+    }
+    if (run.length) wrap();
+  }
   for (const child of Array.from(container.children)) {
     const tag = child.tagName.toLowerCase();
     if (SKIPPED.has(tag)) continue;
@@ -653,9 +677,11 @@ export function carry(owp: OwpBlock[], edited: Block[], where: string, out: Carr
     let at = model;
     for (const block of blocks) {
       if (block.kind === 'table') {
-        const made = cloneTable(at, block, out);
+        // A copy of one of the original's tables of the same grid; else one built cell by cell in the look of the
+        // original's nearest table (buildTable).
+        const made = cloneTable(at, block, out) ?? buildTable(at, block, out);
         if (!made) {
-          out.gaps.push({ kind: 'table', where, detail: `a table of ${block.rows.length} row(s) added here has no table of the same grid in the original to be made from, so it is not in the .hwpx` });
+          out.gaps.push({ kind: 'table', where, detail: `a table of ${block.rows.length} row(s) added here has no table in the original to take its look from, so it is not in the .hwpx` });
           continue;
         }
         at = made.para;
@@ -940,6 +966,109 @@ function cloneTable(after: Element, edited: TableBlock, out: Carry): OwpTableBlo
   // Every drawing object carries an instance id of its own.
   if (out.objectIds)
     for (const object of [tbl, ...findAllObjects(tbl)]) if (object.hasAttribute('id')) object.setAttribute('id', String(out.objectIds.next++));
+  run.appendChild(tbl);
+  run.appendChild(element(doc, 't'));
+  para.appendChild(run);
+  after.parentNode!.insertBefore(para, after.nextSibling);
+  return owpmlTable(tbl, para);
+}
+
+/** The columns a grid spans: cells placed in order, a merged cell taking its place in the rows below. */
+function gridColumns(rows: Array<Array<{ colSpan: number; rowSpan: number }>>): { columns: number; places: Array<Array<{ row: number; col: number }>> } {
+  const taken: boolean[][] = [];
+  let columns = 0;
+  const places = rows.map((row, r) => {
+    let c = 0;
+    return row.map((cell) => {
+      while (taken[r]?.[c]) c++;
+      const at = { row: r, col: c };
+      for (let i = r; i < r + Math.max(1, cell.rowSpan); i++) for (let j = c; j < c + Math.max(1, cell.colSpan); j++) (taken[i] ??= [])[j] = true;
+      c += Math.max(1, cell.colSpan);
+      columns = Math.max(columns, c);
+      return at;
+    });
+  });
+  return { columns, places };
+}
+
+/** The column widths an HTML table states (its <colgroup>), in HWPUNIT, when there is one for every column. */
+function statedWidths(edited: TableBlock, columns: number): number[] | null {
+  let table: Node | null = edited.rows.flat().find((c) => c.el)?.el ?? null;
+  while (table && !(table.nodeType === 1 && (table as Element).tagName.toLowerCase() === 'table')) table = table.parentNode;
+  if (!table) return null;
+  const cols = Array.from((table as Element).getElementsByTagName('col')).filter((col) => {
+    for (let n = col.parentNode; n; n = n.parentNode) if (n.nodeType === 1 && (n as Element).tagName.toLowerCase() === 'table') return n === table;
+    return false;
+  });
+  const widths = cols.flatMap((col) => Array(Math.max(1, Number(col.getAttribute('span')) || 1)).fill(cssLengthToHwpUnit(declared(col, 'width'))) as number[]);
+  return widths.length === columns && widths.every((w) => w > 0) ? widths : null;
+}
+
+/**
+ * A table the edit added whose grid no table of the original has: built cell by cell. Its look is the original's:
+ * the table's own settings (position, margins, border) from its nearest table (the same number of columns, else the
+ * closest), each cell a copy of that table's first cell (its border, fill, margins and paragraph shape) emptied for
+ * the edit's text. The columns are as wide as the edit's <colgroup> states, else the model's width shared out; the
+ * text, heights and paddings are carried as for any table (carryTable). Null when the original has no table at all.
+ */
+function buildTable(after: Element, edited: TableBlock, out: Carry): OwpTableBlock | null {
+  const models = (out.models ?? []).filter((m) => m.tbl.parentNode && localName(m.tbl.parentNode as Element) === 'run' && children(m.tbl, 'tr').length);
+  if (!models.length || !edited.rows.length) return null;
+  const { columns, places } = gridColumns(edited.rows);
+  if (!columns) return null;
+  const model = models.reduce((best, m) => (Math.abs(gridColumns(m.rows).columns - columns) < Math.abs(gridColumns(best.rows).columns - columns) ? m : best), models[0]);
+  const template = findDirectCells(children(model.tbl, 'tr')[0])[0];
+  if (!template) return null;
+  const doc = after.ownerDocument!;
+  const modelWidth = Number(findChild(model.tbl, 'sz')?.getAttribute('width')) || 0;
+  const widths = statedWidths(edited, columns) ?? Array(columns).fill(Math.max(1000, Math.round((modelWidth || 42000) / columns)));
+  const rowHeight = Number(findChild(template, 'cellSz')?.getAttribute('height')) || 1000;
+
+  const tbl = model.tbl.cloneNode(false) as Element;
+  for (const child of Array.from(model.tbl.children)) if (!['tr', 'cellzoneList', 'caption'].includes(localName(child))) tbl.appendChild(child.cloneNode(true));
+  tbl.setAttribute('rowCnt', String(edited.rows.length));
+  tbl.setAttribute('colCnt', String(columns));
+  const sz = findChild(tbl, 'sz');
+  if (sz) {
+    sz.setAttribute('width', String(widths.reduce((a, b) => a + b, 0)));
+    sz.setAttribute('height', String(rowHeight * edited.rows.length));
+  }
+  edited.rows.forEach((row, r) => {
+    const tr = element(doc, 'tr');
+    row.forEach((cell, c) => {
+      const { col } = places[r][c];
+      const colSpan = Math.max(1, cell.colSpan);
+      const rowSpan = Math.max(1, cell.rowSpan);
+      const tc = template.cloneNode(true) as Element;
+      findChild(tc, 'cellAddr')?.setAttribute('colAddr', String(col));
+      findChild(tc, 'cellAddr')?.setAttribute('rowAddr', String(r));
+      findChild(tc, 'cellSpan')?.setAttribute('colSpan', String(colSpan));
+      findChild(tc, 'cellSpan')?.setAttribute('rowSpan', String(rowSpan));
+      const size = findChild(tc, 'cellSz');
+      size?.setAttribute('width', String(widths.slice(col, col + colSpan).reduce((a, b) => a + b, 0)));
+      size?.setAttribute('height', String(rowHeight * rowSpan));
+      // One empty paragraph in the template cell's paragraph and character shape, for the edit's text.
+      const sub = find(tc, 'subList') ?? tc;
+      const paras = children(sub, 'p');
+      paras.slice(1).forEach((p) => sub.removeChild(p));
+      const first = paras[0];
+      if (first) {
+        for (const child of Array.from(first.children)) if (localName(child) !== 'run' || child !== children(first, 'run')[0]) first.removeChild(child);
+        const run = children(first, 'run')[0];
+        if (run) {
+          for (const child of Array.from(run.children)) run.removeChild(child);
+          run.appendChild(element(doc, 't'));
+        }
+      }
+      tr.appendChild(tc);
+    });
+    tbl.appendChild(tr);
+  });
+  if (out.objectIds) for (const object of [tbl, ...findAllObjects(tbl)]) if (object.hasAttribute('id')) object.setAttribute('id', String(out.objectIds.next++));
+  const para = model.para.cloneNode(false) as Element;
+  para.setAttribute('pageBreak', '0');
+  para.setAttribute('columnBreak', '0');
+  const run = (model.tbl.parentNode as Element).cloneNode(false) as Element;
   run.appendChild(tbl);
   run.appendChild(element(doc, 't'));
   para.appendChild(run);
