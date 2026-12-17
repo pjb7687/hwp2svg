@@ -232,39 +232,49 @@ export function normalizeHtml(html: string): { html: string; changed: number } {
 const MM_PER = { mm: 1, pt: 25.4 / 72, px: 25.4 / 96 } as const;
 
 /**
- * Lay a document's lines out as 한글 does: give a paragraph the smallest size its text has.
+ * Lay a document's paragraphs out as 한글 does: give a paragraph the smallest size its text has, and its spacing as
+ * padding.
  *
  * A line in HWP is as tall as the largest character on it times the line spacing. A browser line is never less than
  * the paragraph's own font size times its line height, and a <p> with no size of its own takes the page's 16px, so
- * every line of text smaller than that came out taller in the browser than in 한글. The renderer now writes the
- * size (html-renderer.ts renderParagraph); this does the same for HTML rendered before it, or written by hand.
+ * every line of text smaller than that came out taller in the browser than in 한글. And 한글 adds one paragraph's
+ * spacing below to the next one's spacing above, where a browser collapses the two margins into the larger. The
+ * renderer now writes both (html-renderer.ts renderParagraph, paragraphStyle); this does the same for HTML rendered
+ * before it, or written by hand.
  *
- * Only a paragraph that has a line height and whose text is all in spans of a stated size is touched: text of its
- * own would take the paragraph's size, and then the size is not ours to choose. Nothing changes what a character
- * looks like, only how tall the browser makes a line around it.
+ * A size is only given to a paragraph that has a line height and whose text is all in spans of a stated size: text
+ * of its own would take the paragraph's size, and then the size is not ours to choose. Spacing only moves to padding
+ * on a paragraph with no padding, border or background of its own, where padding shows nothing margin would not.
+ * Nothing changes what a character looks like.
  */
 export function withHangulLineBoxes(html: string): { html: string; changed: number } {
   let changed = 0;
   const sized = /<span\b[^>]*\bstyle\s*=\s*"[^"]*?\bfont-size\s*:\s*([0-9.]+)(mm|pt|px)\b[^"]*"[^>]*>([^<]*)<\/span>/gi;
   const out = html.replace(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi, (whole, attrs: string, inner: string) => {
     const style = /\bstyle\s*=\s*"([^"]*)"/i.exec(attrs);
-    if (!style || /(?:^|;)\s*font-size\s*:/i.test(style[1]) || !/(?:^|;)\s*line-height\s*:/i.test(style[1])) return whole;
-    const sizes: number[] = [];
-    const rest = inner.replace(sized, (_span, value: string, unit: keyof typeof MM_PER, text: string) => {
-      const mm = Number(value) * MM_PER[unit.toLowerCase() as keyof typeof MM_PER];
-      if (mm > 0 && text.replace(/&#8203;|​/g, '').length > 0) sizes.push(mm);
-      return '';
-    });
-    // What is left may only be the bullet the renderer prefixes, line breaks and spacing.
-    const bare = rest
-      .replace(/<span\b[^>]*\bclass\s*=\s*"[^"]*\bhwp-bullet\b[^"]*"[^>]*>[^<]*<\/span>/gi, '')
-      .replace(/<br\s*\/?>/gi, '')
-      .replace(/&nbsp;|&#160;|&#8203;|​/g, '')
-      .trim();
-    if (!sizes.length || bare.length) return whole;
+    if (!style) return whole;
+    let css = style[1];
+    // The spacing, as padding: only where the paragraph shows no box of its own.
+    if (!/(?:^|;)\s*(?:padding-top|padding-bottom|padding|border[a-z-]*|background[a-z-]*|outline)\s*:/i.test(css))
+      css = css.replace(/(^|;)(\s*)margin-(top|bottom)(\s*:\s*[0-9.]+(?:mm|pt|px))/gi, '$1$2padding-$3$4');
+    if (!/(?:^|;)\s*font-size\s*:/i.test(css) && /(?:^|;)\s*line-height\s*:/i.test(css)) {
+      const sizes: number[] = [];
+      const rest = inner.replace(sized, (_span, value: string, unit: string, text: string) => {
+        const mm = Number(value) * MM_PER[unit.toLowerCase() as keyof typeof MM_PER];
+        if (mm > 0 && text.replace(/&#8203;|\u200b/g, '').length > 0) sizes.push(mm);
+        return '';
+      });
+      // What is left may only be the bullet the renderer prefixes, line breaks and spacing.
+      const bare = rest
+        .replace(/<span\b[^>]*\bclass\s*=\s*"[^"]*\bhwp-bullet\b[^"]*"[^>]*>[^<]*<\/span>/gi, '')
+        .replace(/<br\s*\/?>/gi, '')
+        .replace(/&nbsp;|&#160;|&#8203;|\u200b/g, '')
+        .trim();
+      if (sizes.length && !bare.length) css = `font-size:${Math.min(...sizes).toFixed(2)}mm;${css}`;
+    }
+    if (css === style[1]) return whole;
     changed++;
-    const size = `font-size:${Math.min(...sizes).toFixed(2)}mm;`;
-    return `<p${attrs.replace(style[0], `style="${size}${style[1]}"`)}>${inner}</p>`;
+    return `<p${attrs.replace(style[0], `style="${css}"`)}>${inner}</p>`;
   });
   return { html: out, changed };
 }

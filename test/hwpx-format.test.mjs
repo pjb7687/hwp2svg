@@ -666,3 +666,39 @@ test('HTML rendered before that gets the size added, and only where its text is 
     '<p style="line-height:1.6">&#8203;</p>'
   ]) assert.deepEqual(withHangulLineBoxes(html), { html, changed: 0 }, html);
 });
+
+// ── Paragraph spacing as 한글 adds it ──
+// Measured on 한글's own files: the space between two paragraphs is the first one's spacing below plus the next one's
+// spacing above (300 + 200 = 500 HWPUNIT). A browser collapses two margins into the larger (300), so the spacing is
+// padding, which never collapses.
+test("a paragraph's spacing is padding, so a browser adds the two around a break as 한글 does", async () => {
+  const doc = await open(body(textPara('위'), textPara('아래')), switchHeader());
+  try {
+    // The edit gives the second paragraph 4px (300 HWPUNIT, 1.06mm) above and the first 3px (225, 0.79mm) below.
+    const html = doc.renderHtml({ full: false });
+    const measurement = measured(html, { 위: { para: { marginBottom: 3 } }, 아래: { para: { marginTop: 4 } } });
+    const out = await doc.applyHtml(html, { measurement, lineLayout: 'none' });
+    const { HwpxDocument } = await import('../dist/index.js');
+    const back = await HwpxDocument.open(out.bytes.slice().buffer, `format-back-${n++}`);
+    try {
+      const rendered = back.renderHtml({ full: false });
+      const styleOf = (text) => /<p style="([^"]*)">(?:(?!<\/p>)[\s\S])*?<\/p>/g.exec(rendered.slice(rendered.lastIndexOf('<p ', rendered.indexOf(text))))[1];
+      assert.match(styleOf('위'), /(?:^|;)padding-bottom:0\.79mm/);
+      assert.match(styleOf('아래'), /(?:^|;)padding-top:1\.06mm/);
+      for (const m of rendered.matchAll(/<p style="([^"]*)"/g)) assert.ok(!/(?:^|;)margin-(?:top|bottom):/.test(m[1]), `no vertical margin: ${m[1]}`);
+    } finally {
+      await back.close();
+    }
+  } finally {
+    await doc.close();
+  }
+  const { withHangulLineBoxes } = await import('../dist/index.js');
+  const old = '<p style="margin:0;margin-top:1.06mm;margin-bottom:0.71mm;line-height:1.60">맨 글자</p>';
+  assert.equal(withHangulLineBoxes(old).html, '<p style="margin:0;padding-top:1.06mm;padding-bottom:0.71mm;line-height:1.60">맨 글자</p>');
+  // A paragraph that shows a box of its own keeps its margins: padding would grow the box.
+  for (const html of [
+    '<p style="margin-top:2mm;background:#eee">a</p>',
+    '<p style="margin-top:2mm;border-top:1px solid">a</p>',
+    '<p style="margin-top:2mm;padding-top:1mm">a</p>'
+  ]) assert.deepEqual(withHangulLineBoxes(html), { html, changed: 0 }, html);
+});

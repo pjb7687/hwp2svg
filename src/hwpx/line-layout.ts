@@ -71,7 +71,9 @@ export interface HwpxParaLook {
   marginLeft: number;
   marginRight: number;
   paddingLeft: number;
+  /** The paragraph's spacing above: its top margin and top padding together (the renderer writes it as padding). */
   marginTop: number;
+  /** The paragraph's spacing below, margin and padding together. */
   marginBottom: number;
 }
 
@@ -317,7 +319,7 @@ const measure = (block) => {
       runs: runs.map((r) => Object.assign({ start: r.start, end: r.end }, r.look)),
       para: { align: s.textAlign, alignLast: s.textAlignLast, lineHeight: s.lineHeight === 'normal' ? 0 : num(s.lineHeight), fontSize: fontPx,
               indent: num(s.textIndent), marginLeft: num(s.marginLeft), marginRight: num(s.marginRight), paddingLeft: num(s.paddingLeft),
-              marginTop: num(s.marginTop), marginBottom: num(s.marginBottom) }
+              marginTop: num(s.marginTop) + num(s.paddingTop), marginBottom: num(s.marginBottom) + num(s.paddingBottom) }
     }
   });
 };

@@ -292,8 +292,11 @@ function paragraphStyle(paraShape: ParaShapeInfo | undefined): string {
     decl.push(`padding-left:${hang.toFixed(2)}mm`);
     decl.push(`text-indent:-${hang.toFixed(2)}mm`);
   }
-  if (paraShape.spacingBefore) decl.push(`margin-top:${hu2mm(paraShape.spacingBefore).toFixed(2)}mm`);
-  if (paraShape.spacingAfter) decl.push(`margin-bottom:${hu2mm(paraShape.spacingAfter).toFixed(2)}mm`);
+  // 한글 adds one paragraph's spacing below to the next one's spacing above; a browser collapses two margins into the
+  // larger, losing the smaller wherever both are set. Padding never collapses, and a paragraph has no box of its
+  // own to show (no border, no background), so the spacing is padding.
+  if (paraShape.spacingBefore) decl.push(`padding-top:${hu2mm(paraShape.spacingBefore).toFixed(2)}mm`);
+  if (paraShape.spacingAfter) decl.push(`padding-bottom:${hu2mm(paraShape.spacingAfter).toFixed(2)}mm`);
   // lineSpacing is a percent-like value; 160 = 160% = 1.6.
   if (paraShape.lineSpacing && paraShape.lineSpacing !== 160) {
     decl.push(`line-height:${(paraShape.lineSpacing / 100).toFixed(2)}`);
