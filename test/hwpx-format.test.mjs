@@ -869,3 +869,30 @@ test('a table the edit added in a grid the original does not have is built, its 
     await doc.close();
   }
 });
+
+// A built table's cells were all copies of the model's first cell, a header cell, so every cell took its grey. Each
+// cell is now a copy of one with the background the edit gives it.
+test("a built table's cells take the background the edit gives each: the header grey only where stated", async () => {
+  const header = headerXml([
+    borderFill({ id: 1 }),
+    borderFill({ id: 2, left: SOLID, right: SOLID, top: SOLID, bottom: SOLID }),
+    borderFill({ id: 3, left: SOLID, right: SOLID, top: SOLID, bottom: SOLID, brush: '<hc:winBrush faceColor="#F2F2F2" hatchColor="#000000" alpha="0"/>' })
+  ]);
+  const grey = (w, text) => ({ ...cell(w, text), bf: 3 });
+  const form = tableXml({ rows: [[grey(20000, '항목'), grey(20000, '금액')], [cell(20000, '여비'), cell(20000, '1,000')]] });
+  const doc = await open(sectionXml(form, { height: 5000 }), header);
+  try {
+    const html = doc.renderHtml({ full: false });
+    const added =
+      '<table><tr><td style="background-color:#f2f2f2">구분</td><td style="background-color:#F2F2F2">내용</td><td style="background:rgb(242, 242, 242)">비고</td></tr>' +
+      '<tr><td>가</td><td>하나</td><td>A</td></tr></table>';
+    const out = await doc.applyHtml(`${html}${added}`, { lineLayout: 'none' });
+    assert.equal(out.applied.tablesAdded, 1);
+    const section = await part(out.bytes, 'Contents/section0.xml');
+    const built = section.slice(section.lastIndexOf('<hp:tbl ', section.indexOf('구분')));
+    const fills = [...built.matchAll(/<hp:tc [^>]*borderFillIDRef="(\d+)"/g)].map((m) => m[1]);
+    assert.deepEqual(fills.slice(0, 6), ['3', '3', '3', '2', '2', '2'], 'grey where the edit says so, plain elsewhere');
+  } finally {
+    await doc.close();
+  }
+});

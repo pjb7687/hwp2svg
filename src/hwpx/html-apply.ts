@@ -569,6 +569,31 @@ export interface Carry {
    * reads as its original less those breaks is the original, not an edit that removed them.
    */
   legacyBreaks?: boolean;
+  /** Each border/fill shape's background colour (header borderFills: #RRGGBB, null for none), for building a table. */
+  cellFills?: Map<string, string | null>;
+}
+
+/** Each border/fill shape's solid background colour (#RRGGBB, upper case), or null where it has none. */
+export function cellFillsOf(header: Document): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  for (const bf of Array.from(header.getElementsByTagNameNS('*', 'borderFill'))) {
+    const brush = bf.getElementsByTagNameNS('*', 'winBrush')[0];
+    const face = brush?.getAttribute('faceColor') ?? '';
+    out.set(bf.getAttribute('id') ?? '', /^#[0-9a-f]{6}$/i.test(face) && !/^none$/i.test(face) ? face.toUpperCase() : null);
+  }
+  return out;
+}
+
+/** A cell's solid background as the edit states it (#RRGGBB), or null: none, or one that is no plain colour. */
+function cellBackground(td: Element | undefined): string | null {
+  if (!td) return null;
+  const value = (declared(td, 'background-color') || declared(td, 'background')).trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value)?.[1];
+  if (hex) return `#${(hex.length === 3 ? [...hex].map((c) => c + c).join('') : hex).toUpperCase()}`;
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i.exec(value);
+  if (rgb && (rgb[4] === undefined || Number(rgb[4]) > 0))
+    return `#${rgb.slice(1, 4).map((v) => Math.min(255, Number(v)).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+  return null;
 }
 
 /** Marks HTML rendered with the line breaks 한글 writes inside an <hp:t>; HTML without it was rendered without them. */
@@ -1007,8 +1032,8 @@ function statedWidths(edited: TableBlock, columns: number): number[] | null {
 /**
  * A table the edit added whose grid no table of the original has: built cell by cell. Its look is the original's:
  * the table's own settings (position, margins, border) from its nearest table (the same number of columns, else the
- * closest), each cell a copy of that table's first cell (its border, fill, margins and paragraph shape) emptied for
- * the edit's text. The columns are as wide as the edit's <colgroup> states, else the model's width shared out; the
+ * closest), each cell a copy of a cell of the background the edit gives it (that table's, else the document's, else
+ * its first cell: border, fill, margins and paragraph shape) emptied for the edit's text. The columns are as wide as the edit's <colgroup> states, else the model's width shared out; the
  * text, heights and paddings are carried as for any table (carryTable). Null when the original has no table at all.
  */
 function buildTable(after: Element, edited: TableBlock, out: Carry): OwpTableBlock | null {
@@ -1019,6 +1044,17 @@ function buildTable(after: Element, edited: TableBlock, out: Carry): OwpTableBlo
   const model = models.reduce((best, m) => (Math.abs(gridColumns(m.rows).columns - columns) < Math.abs(gridColumns(best.rows).columns - columns) ? m : best), models[0]);
   const template = findDirectCells(children(model.tbl, 'tr')[0])[0];
   if (!template) return null;
+  // Each cell is a copy of a cell with the background the edit gives it (none for most): the model's own first, else
+  // any table's of the document, else the model's first cell. Its border and margins come with it.
+  const fillOf = (tc: Element) => out.cellFills?.get(tc.getAttribute('borderFillIDRef') ?? '') ?? null;
+  const cellsOf = (tbl: Element) => children(tbl, 'tr').flatMap((tr) => findDirectCells(tr));
+  const modelCells = cellsOf(model.tbl);
+  const otherCells = models.filter((m) => m !== model).flatMap((m) => cellsOf(m.tbl));
+  const templateFor = (td: Element | undefined): Element => {
+    if (!out.cellFills) return template;
+    const wanted = cellBackground(td);
+    return modelCells.find((tc) => fillOf(tc) === wanted) ?? otherCells.find((tc) => fillOf(tc) === wanted) ?? template;
+  };
   const doc = after.ownerDocument!;
   const modelWidth = Number(findChild(model.tbl, 'sz')?.getAttribute('width')) || 0;
   const widths = statedWidths(edited, columns) ?? Array(columns).fill(Math.max(1000, Math.round((modelWidth || 42000) / columns)));
@@ -1039,7 +1075,7 @@ function buildTable(after: Element, edited: TableBlock, out: Carry): OwpTableBlo
       const { col } = places[r][c];
       const colSpan = Math.max(1, cell.colSpan);
       const rowSpan = Math.max(1, cell.rowSpan);
-      const tc = template.cloneNode(true) as Element;
+      const tc = templateFor(cell.el).cloneNode(true) as Element;
       findChild(tc, 'cellAddr')?.setAttribute('colAddr', String(col));
       findChild(tc, 'cellAddr')?.setAttribute('rowAddr', String(r));
       findChild(tc, 'cellSpan')?.setAttribute('colSpan', String(colSpan));
