@@ -19,7 +19,7 @@ export { MEASURE_SCRIPT, HWPUNIT_PER_PX } from './hwpx/line-layout.js';
 export type { HwpxLine, HwpxBlockLines, HwpxMeasurement } from './hwpx/line-layout.js';
 export type { HwpxGap, HwpxApplied, HtmlPicture } from './hwpx/html-apply.js';
 export { cssLengthToHwpUnit } from './hwpx/html-apply.js';
-export { checkHtml, checkHtmlElement, normalizeHtml, withHangulLineBoxes } from './hwpx/html-rules.js';
+export { checkHtml, checkHtmlElement, normalizeHtml, withHangulLineBoxes, withHangulCellBorders } from './hwpx/html-rules.js';
 export type { HtmlViolation } from './hwpx/html-rules.js';
 
 /** How a written document carries its paragraphs' line layout. */

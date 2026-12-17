@@ -782,3 +782,41 @@ test("a paragraph's last line break keeps its empty line in the HTML, and the do
     await doc.close();
   }
 });
+
+// ── Cell borders that take no room ──
+// 한글 sets a cell's text in its width less its margins; a browser took the collapsed border out of it too (about 2px,
+// at least one device pixel per line), so text broke earlier. The borders are drawn over the cells instead, each
+// line once: two copies rounded to different pixels look like a double-weight line.
+test('cell borders are drawn over the cells, each line once, a shared edge the heavier of the two', async () => {
+  const { withHangulCellBorders } = await import('../dist/index.js');
+  const b = (w) => `${w}mm solid #000000`;
+  // A 2x2 grid whose first column is one cell two rows tall, and a nested table in the last cell.
+  const html =
+    '<html><head></head><body><table>' +
+    `<tr><td rowspan="2" style="padding:1mm;border-top:${b(0.12)};border-right:${b(0.12)};border-bottom:${b(0.4)};border-left:${b(0.12)}">a</td>` +
+    `<td style="border-top:${b(0.12)};border-right:${b(0.12)};border-bottom:none;border-left:${b(0.12)}">b</td></tr>` +
+    `<tr><td style="border-top:${b(0.7)};border-right:${b(0.12)};border-bottom:${b(0.12)};border-left:none">` +
+    `<table><tr><td style="border-top:${b(0.12)};border-right:${b(0.12)};border-bottom:${b(0.12)};border-left:${b(0.12)}">n</td></tr></table></td></tr>` +
+    '</table></body></html>';
+  const out = withHangulCellBorders(html);
+  assert.equal(out.changed, 4);
+  const styleOf = (text) => /style="([^"]*)"/.exec(out.html.slice(out.html.lastIndexOf('<td', out.html.indexOf(`>${text}<`))))[1];
+  const vars = (text) => Object.fromEntries([...styleOf(text).matchAll(/--hwp-b([trbl]):([^;]+)/g)].map((m) => [m[1], m[2]]));
+  // a: top and left on the table's edge, bottom on it too (two rows tall), not its right (b and the cell below draw that).
+  assert.deepEqual(vars('a'), { t: b(0.12), l: b(0.12), b: b(0.4) });
+  assert.match(styleOf('a'), /^padding:1mm;border-top:/, 'its own borders stay in its style');
+  // b: top edge and right edge; its left is shared with a, the same weight.
+  assert.deepEqual(vars('b'), { t: b(0.12), l: b(0.12), r: b(0.12) });
+  // The cell under b: its top takes its own 0.7mm over b's none, its left is a's right (its own is none), and it is
+  // on the table's bottom and right edges.
+  const lower = /<td style="([^"]*)"><table>/.exec(out.html)[1];
+  assert.match(lower, /--hwp-bt:0\.7mm solid #000000/);
+  assert.match(lower, /--hwp-bl:0\.12mm solid #000000/);
+  assert.match(lower, /--hwp-bb:0\.12mm solid #000000/);
+  assert.match(lower, /--hwp-br:0\.12mm solid #000000/);
+  // The nested table is a grid of its own: its one cell draws all four.
+  assert.deepEqual(Object.keys(vars('n')).sort(), ['b', 'l', 'r', 't']);
+  // The stylesheet takes the cells' own borders off and draws these; a second pass changes nothing.
+  assert.match(out.html, /<style id="hwp-cell-borders">\[style\*="--hwp-cell"\]\{position:relative;border-style:none!important\}/);
+  assert.deepEqual(withHangulCellBorders(out.html), { html: out.html, changed: 0 });
+});

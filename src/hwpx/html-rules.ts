@@ -248,7 +248,9 @@ const MM_PER = { mm: 1, pt: 25.4 / 72, px: 25.4 / 96 } as const;
  * Nothing changes what a character looks like.
  */
 export function withHangulLineBoxes(html: string): { html: string; changed: number } {
-  let changed = 0;
+  const cells = withHangulCellBorders(html);
+  html = cells.html;
+  let changed = cells.changed;
   const sized = /<span\b[^>]*\bstyle\s*=\s*"[^"]*?\bfont-size\s*:\s*([0-9.]+)(mm|pt|px)\b[^"]*"[^>]*>([^<]*)<\/span>/gi;
   const out = html.replace(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi, (whole, attrs: string, inner: string) => {
     const style = /\bstyle\s*=\s*"([^"]*)"/i.exec(attrs);
@@ -277,4 +279,118 @@ export function withHangulLineBoxes(html: string): { html: string; changed: numb
     return `<p${attrs.replace(style[0], `style="${css}"`)}>${inner}</p>`;
   });
   return { html: out, changed };
+}
+
+/** Marks the stylesheet withHangulCellBorders adds; present once a document has been through it. */
+export const CELL_BORDERS_STYLE_ID = 'hwp-cell-borders';
+
+/**
+ * Draw table cell borders without taking room from the cell's text, as 한글 does.
+ *
+ * 한글 sets a cell's text in the cell's width less its margins; its border lines take nothing. A browser takes a
+ * collapsed border out of the cells beside it, and draws even a 0.12mm line at least one device pixel wide, so every
+ * bordered cell had about 2px less room than in 한글 (at 100%; another amount at another pixel density) and its lines
+ * could break earlier. Here the cells' own borders stay in their style, for anything that reads them, and a
+ * stylesheet sets them to none and draws the lines over the cells instead.
+ *
+ * Every line is drawn once, by one cell, or two copies rounded to different pixels show as a double-weight line: a
+ * cell draws its top and left edges, and its bottom and right ones only on the table's own edge. An edge two cells
+ * share takes the heavier of the two borders, as the collapsed border did; so the cells' grid (rows, spans) is
+ * worked out for every table, nested ones included.
+ */
+export function withHangulCellBorders(html: string): { html: string; changed: number } {
+  if (html.includes(`id="${CELL_BORDERS_STYLE_ID}"`) || !/<td\b/i.test(html)) return { html, changed: 0 };
+  interface Cell { start: number; end: number; attrs: string; row: number; col: number; rows: number; cols: number; border: Record<Side, string | null> }
+  type Side = 'top' | 'right' | 'bottom' | 'left';
+  const SIDES: Side[] = ['top', 'right', 'bottom', 'left'];
+  const mm = (value: string | null) => {
+    const m = value ? /^([0-9.]+)(mm|pt|px)\b/.exec(value) : null;
+    return m ? Number(m[1]) * (m[2] === 'mm' ? 1 : m[2] === 'pt' ? 25.4 / 72 : 25.4 / 96) : 0;
+  };
+  const borderOf = (attrs: string, side: Side): string | null => {
+    const style = /\bstyle\s*=\s*"([^"]*)"/i.exec(attrs)?.[1] ?? '';
+    const value = new RegExp(`(?:^|;)\\s*border-${side}\\s*:\\s*([^;]+)`, 'i').exec(style)?.[1]?.trim() ?? null;
+    return value && mm(value) > 0 && !/\b(?:none|hidden)\b/i.test(value) ? value : null;
+  };
+  const span = (attrs: string, name: string) => Math.max(1, Number(new RegExp(`\\b${name}\\s*=\\s*"?(\\d+)`, 'i').exec(attrs)?.[1] ?? 1));
+  // Every table's cells in their grid, nested tables on a stack of their own.
+  const tables: Cell[][] = [];
+  const stack: Array<{ rows: Cell[][]; cells: Cell[] }> = [];
+  for (const m of html.matchAll(/<(\/?)(table|tr|td|th)\b([^>]*)>/gi)) {
+    const [whole, close, tag, attrs] = m;
+    const name = tag.toLowerCase();
+    if (name === 'table' && !close) stack.push({ rows: [], cells: [] });
+    else if (name === 'table' && close) {
+      const t = stack.pop();
+      if (!t) continue;
+      const taken: boolean[][] = [];
+      t.rows.forEach((row, r) => {
+        let c = 0;
+        for (const cell of row) {
+          while (taken[r]?.[c]) c++;
+          cell.row = r;
+          cell.col = c;
+          for (let i = r; i < r + cell.rows; i++) for (let j = c; j < c + cell.cols; j++) (taken[i] ??= [])[j] = true;
+          c += cell.cols;
+        }
+      });
+      tables.push(t.cells);
+    } else if (name === 'tr' && !close) stack.at(-1)?.rows.push([]);
+    else if ((name === 'td' || name === 'th') && !close) {
+      const t = stack.at(-1);
+      const row = t?.rows.at(-1);
+      if (!t || !row) continue;
+      const cell: Cell = { start: m.index!, end: m.index! + whole.length, attrs, row: 0, col: 0, rows: span(attrs, 'rowspan'), cols: span(attrs, 'colspan'),
+        border: { top: borderOf(attrs, 'top'), right: borderOf(attrs, 'right'), bottom: borderOf(attrs, 'bottom'), left: borderOf(attrs, 'left') } };
+      row.push(cell);
+      t.cells.push(cell);
+    }
+  }
+  const heavier = (a: string | null, b: string | null) => (mm(b) > mm(a) ? b : a);
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  for (const cells of tables) {
+    const rows = Math.max(0, ...cells.map((c) => c.row + c.rows));
+    const cols = Math.max(0, ...cells.map((c) => c.col + c.cols));
+    for (const cell of cells) {
+      // An edge shared with the cell above or to the left takes the heavier border of the two.
+      const above = cells.filter((o) => o.row + o.rows === cell.row && o.col < cell.col + cell.cols && o.col + o.cols > cell.col);
+      const before = cells.filter((o) => o.col + o.cols === cell.col && o.row < cell.row + cell.rows && o.row + o.rows > cell.row);
+      const draw: Record<Side, string | null> = {
+        top: above.reduce((w, o) => heavier(w, o.border.bottom), cell.border.top),
+        left: before.reduce((w, o) => heavier(w, o.border.right), cell.border.left),
+        bottom: cell.row + cell.rows >= rows ? cell.border.bottom : null,
+        right: cell.col + cell.cols >= cols ? cell.border.right : null
+      };
+      const own = SIDES.some((side) => cell.border[side]);
+      if (!own && !SIDES.some((side) => draw[side])) continue;
+      const vars = SIDES.filter((side) => draw[side]).flatMap((side) => [`--hwp-b${side[0]}:${draw[side]}`, `--hwp-b${side[0]}w:${mm(draw[side]).toFixed(2)}mm`]);
+      const style = /\bstyle\s*=\s*"([^"]*)"/i.exec(cell.attrs);
+      const css = [...(style ? [style[1].replace(/;?\s*$/, '')] : []), '--hwp-cell:1', ...vars].filter(Boolean).join(';');
+      const attrs = style ? cell.attrs.replace(style[0], () => `style="${css}"`) : `${cell.attrs} style="${css}"`;
+      const tag = html.slice(cell.start, cell.start + 3);
+      edits.push({ start: cell.start, end: cell.end, text: `${tag}${attrs}>` });
+    }
+  }
+  if (!edits.length) return { html, changed: 0 };
+  let out = '';
+  let at = 0;
+  for (const e of edits.sort((a, b) => a.start - b.start)) {
+    out += html.slice(at, e.start) + e.text;
+    at = e.end;
+  }
+  out += html.slice(at);
+  // Lines drawn from the same corner of the edge (top and left grow down and right from half a line before it), so a
+  // line two tables or a table and its page share is drawn the same way; the table's own bottom and right edges too.
+  const css =
+    `<style id="${CELL_BORDERS_STYLE_ID}">` +
+    `[style*="--hwp-cell"]{position:relative;border-style:none!important}` +
+    `[style*="--hwp-cell"]::before{content:'';position:absolute;pointer-events:none;box-sizing:border-box;` +
+    `top:calc(var(--hwp-btw,0mm)/-2);left:calc(var(--hwp-blw,0mm)/-2);right:0;bottom:0;` +
+    `border-top:var(--hwp-bt,none);border-left:var(--hwp-bl,none)}` +
+    `[style*="--hwp-cell"]::after{content:'';position:absolute;pointer-events:none;box-sizing:border-box;` +
+    `top:calc(var(--hwp-btw,0mm)/-2);left:calc(var(--hwp-blw,0mm)/-2);right:calc(var(--hwp-brw,0mm)/-2);bottom:calc(var(--hwp-bbw,0mm)/-2);` +
+    `border-bottom:var(--hwp-bb,none);border-right:var(--hwp-br,none)}` +
+    `</style>`;
+  const withCss = /<\/head>/i.test(out) ? out.replace(/<\/head>/i, () => `${css}</head>`) : css + out;
+  return { html: withCss, changed: edits.length };
 }
